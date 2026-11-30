@@ -42,7 +42,7 @@ enum ShakeStrength: Int, CaseIterable {
 final class Settings {
     static let shared = Settings()
     private let d = UserDefaults.standard
-    init() { d.register(defaults: ["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": true, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "batteryMode": 0, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue]) }
+    init() { d.register(defaults: ["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": true, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "dockSnowmenOn": false, "batteryMode": 0, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue]) }
     var windOn: Bool { get { d.bool(forKey: "windOn") } set { d.set(newValue, forKey: "windOn") } }
     var windStrength: Int { get { max(0, min(2, d.integer(forKey: "windStrength"))) } set { d.set(newValue, forKey: "windStrength") } }
     /// shaking a window by its title bar knocks its snow (and snowmen) off
@@ -60,6 +60,8 @@ final class Settings {
     }
     var snowOn: Bool { get { d.bool(forKey: "snowOn") } set { d.set(newValue, forKey: "snowOn") } }
     var snowmenOn: Bool { get { d.bool(forKey: "snowmenOn") } set { d.set(newValue, forKey: "snowmenOn") } }
+    /// a few snowmen pop up now and then on the Dock's snow
+    var dockSnowmenOn: Bool { get { d.bool(forKey: "dockSnowmenOn") } set { d.set(newValue, forKey: "dockSnowmenOn") } }
     var autoPlow: Bool { get { d.bool(forKey: "autoPlow") } set { d.set(newValue, forKey: "autoPlow") } }
     /// false (default): falling flakes are drawn behind app windows, on the desktop only
     var flakesOnTop: Bool { get { d.bool(forKey: "flakesOnTop") } set { d.set(newValue, forKey: "flakesOnTop") } }
@@ -2035,6 +2037,7 @@ final class Engine {
             }
         }
         updatePlows(dt: dt, now: now)
+        updateDockSnowmen(now: now)
         updateProps(dt: dt)
         updateRoll()
         // pile paths: immediately when windows move, ~20 Hz while campfire melts or plow pushes, otherwise ~2.5 Hz
@@ -2877,6 +2880,46 @@ final class Engine {
     func spawnSnowman(onSurface key: UInt64, atX gx: CGFloat, fromY: CGFloat) {
         guard Settings.shared.snowmenOn else { return }
         addProp(Prop(kind: .snowman, scale: S, withBalls: true), on: key, atX: gx, fromY: fromY)
+    }
+
+    // MARK: Dock snowmen (optional mode)
+
+    static let maxDockSnowmen = 4
+    var nextDockSnowman: CFTimeInterval?
+
+    var dockSnowmen: [Prop] { props.filter { $0.kind == .snowman && ($0.host ?? 0) >= Engine.dockKey(0) } }
+
+    /// Every 25–70 s, one snowman pops up on a random snowy, visible spot of a Dock pile (at most 4 in all).
+    func updateDockSnowmen(now: CFTimeInterval, force: Bool = false) {
+        guard Settings.shared.dockSnowmenOn, !Settings.shared.campfireOn else { nextDockSnowman = nil; return }
+        guard let due = nextDockSnowman else { nextDockSnowman = now + .random(in: 6...15); return }
+        guard force || now >= due else { return }
+        nextDockSnowman = now + .random(in: 25...70)
+        let existing = dockSnowmen
+        guard existing.count < Engine.maxDockSnowmen else { return }
+        var spots: [(UInt64, CGFloat)] = []
+        for i in overlays.indices {
+            let k = Engine.dockKey(i)
+            guard let s = surfaces[k], let pile = piles[k], s.maxX - s.minX > 80 * S else { continue }
+            for _ in 0..<8 {
+                let x = CGFloat.random(in: (s.minX + 16 * S)...(s.maxX - 16 * S))
+                if pile.height(at: x - s.minX) >= 4 * S, isVisible(k, x),
+                   !existing.contains(where: { $0.host == k && abs($0.pos.x - x) < 34 * S }) {
+                    spots.append((k, x)); break
+                }
+            }
+        }
+        guard let (k, x) = spots.randomElement(), let s = surfaces[k] else { return }
+        addProp(Prop(kind: .snowman, scale: S * .random(in: 0.7...0.95), withBalls: true), on: k, atX: x, fromY: s.top + 30 * S)
+    }
+
+    func removeDockSnowmen() {
+        let gone = dockSnowmen
+        guard !gone.isEmpty else { return }
+        if let c = carry, gone.contains(where: { $0 === c.prop }) { c.active = false; c.cancelled = true }
+        gone.forEach { $0.remove() }
+        props.removeAll { m in gone.contains { $0 === m } }
+        saveState()
     }
 
     func groundY(_ m: Prop, _ k: UInt64, _ s: Surface) -> CGFloat {
