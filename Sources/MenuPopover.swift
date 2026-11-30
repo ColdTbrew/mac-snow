@@ -725,7 +725,7 @@ struct MenuPopoverView: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Dock 크기 정확히 맞추기")
                     .font(.system(size: 11.5, weight: .semibold))
-                Text("손쉬운 사용 권한 필요")
+                Text("안 되면 목록에서 지우고(−) 다시 켜기")
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)
             }
@@ -733,7 +733,7 @@ struct MenuPopoverView: View {
             Button {
                 model.requestDockAccess()
             } label: {
-                Text("권한 허용")
+                Text("권한 다시 설정")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 10)
