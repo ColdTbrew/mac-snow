@@ -4402,7 +4402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.menuModel?.refresh()
         }
         engine.start()
-        askDockAccessOncePerBuild()
+        askDockAccessOnce()
         if ProcessInfo.processInfo.arguments.contains("--demo") {
             engine.demoBoost = 10
             DispatchQueue.main.asyncAfter(deadline: .now() + 25) { self.engine.demoBoost = 1 }
@@ -4505,19 +4505,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
-    /// Not trusted yet: show the system Accessibility prompt once per build. A rebuilt (ad-hoc signed)
-    /// binary loses the earlier grant, so the key is the executable's build time. The menu item stays.
-    func askDockAccessOncePerBuild() {
-        guard !AXIsProcessTrusted(), let exe = Bundle.main.executableURL,
-              let built = (try? exe.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate else { return }
-        let stamp = String(Int(built.timeIntervalSince1970))
-        guard UserDefaults.standard.string(forKey: "axPromptedBuild") != stamp else { return }
-        UserDefaults.standard.set(stamp, forKey: "axPromptedBuild")
-        requestDockAccess()
+    /// Not trusted yet: show the system Accessibility prompt once, ever (the old per-build key counts too).
+    /// An update re-signed ad hoc loses the grant while System Settings still shows MacSnow switched on, so
+    /// prompting again after every update only nagged; the menu banner offers "권한 다시 설정" instead.
+    func askDockAccessOnce() {
+        let d = UserDefaults.standard
+        guard !AXIsProcessTrusted(), !d.bool(forKey: "axPromptedOnce"), d.string(forKey: "axPromptedBuild") == nil else { return }
+        d.set(true, forKey: "axPromptedOnce")
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
     }
+    /// Menu banner: ask TCC again (adds the list entry if it is missing) and open the Accessibility pane,
+    /// where a stale entry from an older build has to be removed (−) and MacSnow switched on again.
     @objc func requestDockAccess() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
         DockGeometry.invalidate()
     }
     @MainActor @objc func checkForUpdates() { updater?.checkForUpdates() }
