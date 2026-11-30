@@ -29,20 +29,6 @@ jobs:
         with:
           name: MacSnow
           path: dist/*
-      - name: TEMP showcase (remove before merge)
-        if: github.ref_type != 'tag'
-        continue-on-error: true
-        run: |
-          build/MacSnow.app/Contents/MacOS/MacSnow --render-popover sc-out/popover 2>&1 | tail -5 || true
-          build/MacSnow.app/Contents/MacOS/MacSnow --showcase sc-out 2>&1 | tail -30
-      - name: TEMP upload showcase
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: showcase
-          path: |
-            sc-out/*.png
-            sc-out/popover/**
       - name: 릴리스에 올리기
         if: github.ref_type == 'tag'
         env:
