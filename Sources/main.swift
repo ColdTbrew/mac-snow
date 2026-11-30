@@ -1322,6 +1322,11 @@ final class Engine {
     var lastGust: CFTimeInterval = -.infinity
     var lastDust: CFTimeInterval = -.infinity
     var gustPending = false
+    /// Wind and icicle swipes read the pointer with a short-lived timer instead of a global
+    /// .mouseMoved monitor: while one was installed, hover labels in other apps flickered.
+    var windSampler: Timer?
+    var windSamplePoint: CGPoint?
+    var windStillSince: CFTimeInterval = 0
     var windGusts = 0, windDust = 0, windPushed = 0
     var flakePool: [CALayer] = []
     var lastPileDraw: CFTimeInterval = 0
@@ -1989,6 +1994,7 @@ final class Engine {
     func tick() {
         tickCount += 1
         let now = clock()
+        if windSampler == nil { updateWindSampler() }
         let dt = CGFloat(min(0.25, now - last))
         last = now
 
@@ -2054,8 +2060,9 @@ final class Engine {
         }
 
         var want: NSEvent.EventTypeMask = []
-        if Settings.shared.windOn || Settings.shared.meltOn || Settings.shared.campfireOn { want.insert(.mouseMoved) }
-        if Settings.shared.campfireOn { want.insert(.rightMouseDragged) }
+        // Campfire follows the pointer closely, so it keeps the event monitor; wind and melt poll (see windSampler).
+        if Settings.shared.campfireOn { want.insert(.mouseMoved); want.insert(.rightMouseDragged) }
+        updateWindSampler()
         if want == mouseMoveMask { return }
         if let monitor = mouseMoveMonitor {
             NSEvent.removeMonitor(monitor)
@@ -2069,6 +2076,31 @@ final class Engine {
             if ev.type == .mouseMoved { self?.mouseWind(at: p) }
             if Settings.shared.campfireOn { self?.updateCampfirePointer(at: p) }
         }
+    }
+
+    /// Starts the wind sampler once the pointer moves (checked from tick, no event monitor needed).
+    func updateWindSampler() {
+        let want = virtualNow == nil && !paused && !Settings.shared.campfireOn &&
+            (Settings.shared.windOn || Settings.shared.meltOn)
+        guard want else { windSampler?.invalidate(); windSampler = nil; return }
+        guard windSampler == nil,
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .mouseMoved) < max(0.5, interval + 0.1) else { return }
+        windSamplePoint = nil; windStillSince = clock()
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.sampleWind() }
+        t.tolerance = 0.004
+        RunLoop.main.add(t, forMode: .common)
+        windSampler = t
+    }
+
+    /// 60 Hz while the pointer moves; stops after it has been still for half a second.
+    func sampleWind() {
+        let now = clock(), p = NSEvent.mouseLocation
+        if paused || Settings.shared.campfireOn || now - windStillSince > 0.5 {
+            windSampler?.invalidate(); windSampler = nil; return
+        }
+        guard p != windSamplePoint else { return }
+        windSamplePoint = p; windStillSince = now
+        if !mouseIsDown { mouseWind(at: p) }     // drags already feed mouseWind from their own monitor
     }
 
     func mouseWind(at p: CGPoint) {
