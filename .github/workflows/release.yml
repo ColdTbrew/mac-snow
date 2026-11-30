@@ -25,8 +25,6 @@ jobs:
             echo "dist/appcast.xml이 없어요 (SPARKLE_PRIVATE_ED_KEY 시크릿 확인)" >&2; exit 1
           fi
           lipo -archs build/MacSnow.app/Contents/MacOS/MacSnow
-      - name: TEMP render popover
-        run: build/MacSnow.app/Contents/MacOS/MacSnow --render-popover dist/popover
       - uses: actions/upload-artifact@v4
         with:
           name: MacSnow
