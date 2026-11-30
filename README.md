@@ -92,7 +92,7 @@ cp -R build/MacSnow.app /Applications/
 open /Applications/MacSnow.app
 ```
 
-직접 빌드한 앱이라(애드혹 서명) 처음 열 때 경고가 뜨면 Finder에서 앱을 우클릭 → 열기를 눌러 주세요.
+Apple 개발자 ID가 아닌 자체 서명 앱이라(공증 안 됨) 처음 열 때 경고가 뜨면 Finder에서 앱을 우클릭 → 열기를 눌러 주세요.
 
 ## 원활한 조작 팁 (macOS 설정)
 
@@ -103,7 +103,7 @@ open /Applications/MacSnow.app
 ## 권한
 
 - **화면 기록 권한은 필요 없어요.** 창 위치(크기·좌표)만 읽고, 창 제목이나 내용은 읽지 않아요.
-- **손쉬운 사용 권한은 선택 사항이에요.** Dock의 실제 프레임(위치·크기)만 읽는 데 사용해요. 권한이 없으면 처음 실행할 때 한 번만 시스템 권한 요청 창을 띄워요(업데이트 뒤에도 다시 묻지 않아요). 나중에 메뉴바 ❄ 패널의 **권한 다시 설정** 버튼을 누르면 손쉬운 사용 설정 화면이 열려요. 권한이 없어도 추정 크기로 안전하게 동작해요. 지금 릴리스는 애드혹 서명이라 업데이트하면 기존 권한이 무효가 돼요. 목록에는 MacSnow가 켜진 것처럼 보여도 동작하지 않으니, 목록에서 MacSnow를 지운(−) 뒤 다시 추가해 켜 주세요.
+- **손쉬운 사용 권한은 선택 사항이에요.** Dock의 실제 프레임(위치·크기)만 읽는 데 사용해요. 권한이 없으면 처음 실행할 때 한 번만 시스템 권한 요청 창을 띄워요(업데이트 뒤에도 다시 묻지 않아요). 나중에 메뉴바 ❄ 패널의 **권한 다시 설정** 버튼을 누르면 손쉬운 사용 설정 화면이 열려요. 권한이 없어도 추정 크기로 안전하게 동작해요. 0.6.8부터는 고정된 자체 서명 인증서로 서명해서 한 번 허용한 권한이 업데이트 뒤에도 유지돼요. 0.6.7 이하(애드혹 서명)에서 올라왔다면 딱 한 번, 목록에서 MacSnow를 지운(−) 뒤 다시 추가해 켜 주세요. 켜진 것처럼 보여도 예전 서명용 항목이라 동작하지 않아요.
 - 클릭·드래그는 전역 마우스 이벤트 모니터로 감지해요. 마우스 이벤트는 보통 추가 권한 없이 동작해요. 혹시 제목줄 클릭이나 눈 굴리기에 반응이 없으면 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 MacSnow를 허용해 보세요.
 - **네트워크 연결은 업데이트 확인에만 써요.** Sparkle 2가 GitHub Releases의 `appcast.xml`을 확인하고 새 버전을 내려받는 데만 사용하며, 다른 데이터나 분석 정보는 보내지 않아요. 메뉴바 ❄ > **자동 업데이트 확인**을 끄면 자동 네트워크 요청도 하지 않아요.
 
@@ -193,7 +193,7 @@ v0.5.1 유휴 비용 줄이기 전/후 (같은 맥, 화면 잠금 상태에서 `
 
 ## 알려진 한계
 
-- 손쉬운 사용 권한이 없거나 Dock 프레임을 읽지 못하면 Dock 설정(아이콘 크기, 고정 앱 수, 실행 중인 앱 수)으로 폭을 추정해요. Dock 위 눈은 둥근 모서리 안쪽의 평평한 윗변에만 쌓이도록 양쪽을 조금 좁혀서 바깥으로 넘치지 않게 그리며, 권한이 있으면 약 2초마다 실제 프레임을 확인해요. (애드혹 서명이라 업데이트나 재빌드 뒤에는 손쉬운 사용 목록에서 MacSnow를 지우고(−) 다시 추가해야 해요.)
+- 손쉬운 사용 권한이 없거나 Dock 프레임을 읽지 못하면 Dock 설정(아이콘 크기, 고정 앱 수, 실행 중인 앱 수)으로 폭을 추정해요. Dock 위 눈은 둥근 모서리 안쪽의 평평한 윗변에만 쌓이도록 양쪽을 조금 좁혀서 바깥으로 넘치지 않게 그리며, 권한이 있으면 약 2초마다 실제 프레임을 확인해요. (로컬 `./build.sh` 빌드는 애드혹 서명이라 재빌드 뒤에는 손쉬운 사용 목록에서 MacSnow를 지우고(−) 다시 추가해야 해요. 릴리스는 고정 인증서로 서명돼 업데이트 뒤에도 권한이 유지돼요.)
 - Dock이 자동 숨김이거나 화면 왼쪽·오른쪽에 있으면 Dock 위에는 눈이 쌓이지 않아요.
 - 창 모서리 반경은 고정값(12pt)으로 가정해요. 앱마다 모서리 모양이 조금 다를 수 있어요.
 - 눈과 눈송이는 메뉴바 아래에서 잘라 그려요(반투명 메뉴바 뒤로 비치지 않게). 그래서 메뉴바 바로 밑까지 붙은(최대화된) 창 위의 눈은 안 보여요.
@@ -215,7 +215,7 @@ v0.5.1 유휴 비용 줄이기 전/후 (같은 맥, 화면 잠금 상태에서 `
 
 - 앱 코드는 `Sources/main.swift`, 가상 화면 렌더러는 `Sources/Showcase.swift`예요.
 - `open build/MacSnow.app --args --demo`로 실행하면 처음 25초 동안 눈이 빨리 쌓여요(확인용).
-- 배포 파일 만들기: `./tools/release.sh 0.5.2` → `dist/MacSnow-0.5.2.dmg`, `.zip`, `SHA256SUMS.txt` (애드혹 서명). DMG는 `dmgbuild`(`tools/fetch_dmgbuild.sh`가 `build/deps/dmgbuild`에 설치)로 만들어 눈 내리는 밤 배경(`Resources/dmg/`) 위에 앱과 Applications 폴더가 나란히 놓인 설치 창으로 열려요. 아이콘 좌표는 `tools/dmg_settings.py`에 있어요. `SPARKLE_PRIVATE_ED_KEY`가 있으면 ZIP을 EdDSA 서명해 `dist/appcast.xml`을 함께 만들고, 그 서명이 번들의 `SUPublicEDKey`로 검증되는지 `tools/verify_update_sig.swift`로 확인해요(안 맞으면 실패). `v*` 태그를 푸시하면 GitHub Actions(`.github/workflows/release.yml`)가 맥에서 빌드해 릴리스에 올리고, `appcast.xml`이 없으면 릴리스를 실패시켜요.
+- 배포 파일 만들기: `./tools/release.sh 0.5.2` → `dist/MacSnow-0.5.2.dmg`, `.zip`, `SHA256SUMS.txt` (`MACSNOW_SIGN_IDENTITY`가 있으면 그 인증서로, 없으면 애드혹 서명. 인증서는 `tools/make_signing_cert.sh`로 한 번 만들고 CI는 `MACSNOW_SIGN_P12`/`MACSNOW_SIGN_P12_PASSWORD` 시크릿에서 가져와요). DMG는 `dmgbuild`(`tools/fetch_dmgbuild.sh`가 `build/deps/dmgbuild`에 설치)로 만들어 눈 내리는 밤 배경(`Resources/dmg/`) 위에 앱과 Applications 폴더가 나란히 놓인 설치 창으로 열려요. 아이콘 좌표는 `tools/dmg_settings.py`에 있어요. `SPARKLE_PRIVATE_ED_KEY`가 있으면 ZIP을 EdDSA 서명해 `dist/appcast.xml`을 함께 만들고, 그 서명이 번들의 `SUPublicEDKey`로 검증되는지 `tools/verify_update_sig.swift`로 확인해요(안 맞으면 실패). `v*` 태그를 푸시하면 GitHub Actions(`.github/workflows/release.yml`)가 맥에서 빌드해 릴리스에 올리고, `appcast.xml`이 없으면 릴리스를 실패시켜요.
 - **Sparkle 자동 업데이트 키**: 공개 키는 `Info.plist`의 `SUPublicEDKey`에 들어 있어서 로컬 빌드도 업데이트 확인이 돼요(`SPARKLE_PUBLIC_ED_KEY` 환경 변수로 덮어쓸 수 있어요). 개인 키는 저장소 시크릿 `SPARKLE_PRIVATE_ED_KEY`에만 있어요. 키를 바꿔야 하면:
   1. `./tools/fetch_sparkle.sh` 후 `./build/deps/sparkle/bin/generate_keys --account mac-snow`로 키를 만들고(개인 키는 로그인 키체인에 저장), 출력된 공개 키로 `Info.plist`의 `SUPublicEDKey`를 바꿔요.
   2. `generate_keys --account mac-snow -x <임시 파일>`로 개인 키를 내보내 `gh secret set SPARKLE_PRIVATE_ED_KEY < <임시 파일>`로 등록하고 임시 파일은 바로 지워요. 개인 키를 화면이나 로그에 출력하지 마세요.
