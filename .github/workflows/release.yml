@@ -14,6 +14,31 @@ jobs:
       - uses: actions/checkout@v4
       - name: dmgbuild 설치
         run: ./tools/fetch_dmgbuild.sh
+      - name: TEMP signing check (throwaway cert)
+        run: |
+          set -euo pipefail
+          export MACSNOW_SIGN_P12_PASSWORD="$(openssl rand -hex 12)"
+          ./tools/make_signing_cert.sh "$RUNNER_TEMP/cert" | grep -v gh
+          export MACSNOW_SIGN_P12="$(cat "$RUNNER_TEMP/cert/macsnow-signing.p12.base64")"
+          ID="$(./tools/import_signing_cert.sh)"; [ -n "$ID" ]
+          export MACSNOW_SIGN_IDENTITY="$ID"
+          ./tools/release.sh 9.9.1 901 > /dev/null
+          DR1="$(codesign -d -r- build/MacSnow.app 2>&1 | sed -n 's/^designated => //p')"
+          H1="$(codesign -dvvv build/MacSnow.app 2>&1 | grep CDHash=)"
+          echo "DR1: $DR1"; echo "$DR1" | grep -q 'certificate leaf'
+          cp -R build/MacSnow.app "$RUNNER_TEMP/first.app"
+          echo "// rebuild" >> Sources/main.swift
+          ./tools/release.sh 9.9.2 902 > /dev/null
+          git checkout Sources/main.swift
+          DR2="$(codesign -d -r- build/MacSnow.app 2>&1 | sed -n 's/^designated => //p')"
+          H2="$(codesign -dvvv build/MacSnow.app 2>&1 | grep CDHash=)"
+          echo "DR2: $DR2"; echo "$H1 vs $H2"
+          [ "$DR1" = "$DR2" ] && [ "$H1" != "$H2" ]
+          codesign -v --deep --strict -R="$DR1" build/MacSnow.app && echo "build 2 satisfies build 1 DR"
+          codesign -dvv build/MacSnow.app 2>&1 | grep -E "Authority|TeamIdentifier|Identifier="
+          codesign -dvv build/MacSnow.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate 2>&1 | grep Authority
+          spctl -a -vv build/MacSnow.app 2>&1 || true
+          rm -rf build dist
       - name: 서명 인증서 가져오기 (시크릿이 없으면 애드혹)
         env:
           MACSNOW_SIGN_P12: ${{ secrets.MACSNOW_SIGN_P12 }}
