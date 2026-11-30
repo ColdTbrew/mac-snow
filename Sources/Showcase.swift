@@ -443,6 +443,16 @@ enum Showcase {
             let spawned = engine.dockSnowmen.count - before
             precondition(spawned > 0 && engine.dockSnowmen.count <= max(before, Engine.maxDockSnowmen), "expected new Dock snowmen within the cap, got \(engine.dockSnowmen.count) (had \(before))")
             precondition(engine.dockSnowmen.allSatisfy { $0.grounded }, "Dock snowmen should settle on the pile")
+            // fixed size: the next one is exactly 0.85×
+            ds["dockSnowmenRandomSize"] = false
+            UserDefaults.standard.setVolatileDomain(ds, forName: UserDefaults.argumentDomain)
+            if let extra = engine.dockSnowmen.last { extra.remove(); engine.props.removeAll { $0 === extra } }
+            let n = engine.dockSnowmen.count
+            engine.updateDockSnowmen(now: t, force: true)
+            step(30)
+            if engine.dockSnowmen.count > n, let m = engine.dockSnowmen.last { precondition(abs(m.scale - 0.85 * S) < 0.001, "fixed Dock snowman size should be 0.85x") }
+            ds["dockSnowmenRandomSize"] = true
+            UserDefaults.standard.setVolatileDomain(ds, forName: UserDefaults.argumentDomain)
             still("still-dock-snowmen")
             still("dock-snowmen-zoom", scale: 2.5, crop: CGRect(x: dockRect.minX - 20, y: 0, width: dockRect.width + 40, height: 130))
             ds["dockSnowmenOn"] = false

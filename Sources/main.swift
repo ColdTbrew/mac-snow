@@ -42,7 +42,7 @@ enum ShakeStrength: Int, CaseIterable {
 final class Settings {
     static let shared = Settings()
     private let d = UserDefaults.standard
-    init() { d.register(defaults: ["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": true, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "dockSnowmenOn": false, "batteryMode": 0, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue]) }
+    init() { d.register(defaults: ["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": true, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "dockSnowmenOn": false, "dockSnowmenRandomSize": true, "batteryMode": 0, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue]) }
     var windOn: Bool { get { d.bool(forKey: "windOn") } set { d.set(newValue, forKey: "windOn") } }
     var windStrength: Int { get { max(0, min(2, d.integer(forKey: "windStrength"))) } set { d.set(newValue, forKey: "windStrength") } }
     /// shaking a window by its title bar knocks its snow (and snowmen) off
@@ -62,6 +62,8 @@ final class Settings {
     var snowmenOn: Bool { get { d.bool(forKey: "snowmenOn") } set { d.set(newValue, forKey: "snowmenOn") } }
     /// a few snowmen pop up now and then on the Dock's snow
     var dockSnowmenOn: Bool { get { d.bool(forKey: "dockSnowmenOn") } set { d.set(newValue, forKey: "dockSnowmenOn") } }
+    /// Dock snowmen: random size (0.7–0.95×) or always 0.85×
+    var dockSnowmenRandomSize: Bool { get { d.bool(forKey: "dockSnowmenRandomSize") } set { d.set(newValue, forKey: "dockSnowmenRandomSize") } }
     var autoPlow: Bool { get { d.bool(forKey: "autoPlow") } set { d.set(newValue, forKey: "autoPlow") } }
     /// false (default): falling flakes are drawn behind app windows, on the desktop only
     var flakesOnTop: Bool { get { d.bool(forKey: "flakesOnTop") } set { d.set(newValue, forKey: "flakesOnTop") } }
@@ -2910,7 +2912,8 @@ final class Engine {
             }
         }
         guard let (k, x) = spots.randomElement(), let s = surfaces[k] else { return }
-        addProp(Prop(kind: .snowman, scale: S * .random(in: 0.7...0.95), withBalls: true), on: k, atX: x, fromY: s.top + 30 * S)
+        let size: CGFloat = Settings.shared.dockSnowmenRandomSize ? .random(in: 0.7...0.95) : 0.85
+        addProp(Prop(kind: .snowman, scale: S * size, withBalls: true), on: k, atX: x, fromY: s.top + 30 * S)
     }
 
     func removeDockSnowmen() {

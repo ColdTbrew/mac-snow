@@ -32,6 +32,7 @@ final class MenuModel: ObservableObject {
     @Published var campfireOn: Bool = false
     @Published var snowmenOn: Bool = true
     @Published var dockSnowmenOn: Bool = false
+    @Published var dockSnowmenRandomSize: Bool = true
     @Published var autoPlow: Bool = true
     @Published var flakesOnTop: Bool = false
     @Published var hideInFullscreen: Bool = true
@@ -75,6 +76,7 @@ final class MenuModel: ObservableObject {
         m.campfireOn = campfire
         m.snowmenOn = true
         m.dockSnowmenOn = true
+        m.dockSnowmenRandomSize = true
         m.autoPlow = true
         m.flakesOnTop = false
         m.hideInFullscreen = true
@@ -104,6 +106,7 @@ final class MenuModel: ObservableObject {
         campfireOn = s.campfireOn
         snowmenOn = s.snowmenOn
         dockSnowmenOn = s.dockSnowmenOn
+        dockSnowmenRandomSize = s.dockSnowmenRandomSize
         autoPlow = s.autoPlow
         flakesOnTop = s.flakesOnTop
         hideInFullscreen = s.hideInFullscreen
@@ -226,6 +229,12 @@ final class MenuModel: ObservableObject {
         if !on { engine.removeDockSnowmen() }
         engine.applySettings()
         snowmanCount = engine.props.filter { $0.kind == .snowman }.count
+    }
+
+    func setDockSnowmenRandomSize(_ on: Bool) {
+        dockSnowmenRandomSize = on
+        guard engine != nil else { return }
+        Settings.shared.dockSnowmenRandomSize = on    // read at the next spawn
     }
 
     func setAutoPlow(_ on: Bool) {
@@ -654,6 +663,12 @@ struct MenuPopoverView: View {
             SwitchControl(isOn: Binding(get: { model.snowmenOn }, set: { model.setSnowmenOn($0) }), tint: .snowmanTeal, title: "눈사람 만들기")
         }
         SettingRow(icon: "snowman", useSnowmanGlyph: true, iconColor: .snowmanTeal, title: "독 눈사람", subtitle: "가끔 독 위에 생겨요") {
+            MiniChoicePill(
+                options: [(1, "랜덤"), (0, "고정")],
+                selected: model.dockSnowmenRandomSize ? 1 : 0,
+                enabled: model.dockSnowmenOn,
+                tint: .snowmanTeal
+            ) { model.setDockSnowmenRandomSize($0 == 1) }
             SwitchControl(isOn: Binding(get: { model.dockSnowmenOn }, set: { model.setDockSnowmenOn($0) }), tint: .snowmanTeal, title: "독 눈사람")
         }
         SettingRow(icon: safeSymbol("bus.fill", "car.fill"), iconColor: .plowAmber, title: "제설차 자동") {
