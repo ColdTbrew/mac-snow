@@ -71,9 +71,16 @@ struct Win {
     let z: Int
     let surface: Bool
     let pid: pid_t
+    let level: Int
 
-    init(id: CGWindowID, frame: CGRect, z: Int, surface: Bool, pid: pid_t = 0) {
-        self.id = id; self.frame = frame; self.z = z; self.surface = surface; self.pid = pid
+    var coversSnowOverlay: Bool { level > WindowList.snowOverlayLevel }
+
+    init(id: CGWindowID, frame: CGRect, z: Int, surface: Bool, pid: pid_t = 0, level: Int = 0) {
+        self.id = id; self.frame = frame; self.z = z; self.surface = surface; self.pid = pid; self.level = level
+    }
+
+    func moved(to frame: CGRect) -> Win {
+        Win(id: id, frame: frame, z: z, surface: surface, pid: pid, level: level)
     }
 }
 
@@ -123,7 +130,7 @@ struct SystemWindows: WindowProvider {
 final class SimOverride: WindowProvider {
     var frames: [CGWindowID: CGRect] = [:]
     func fetch() -> [Win] {
-        WindowList.fetch().map { w in frames[w.id].map { Win(id: w.id, frame: $0, z: w.z, surface: w.surface, pid: w.pid) } ?? w }
+        WindowList.fetch().map { w in frames[w.id].map { w.moved(to: $0) } ?? w }
     }
     func frame(of id: CGWindowID) -> CGRect? { frames[id] ?? SystemWindows().frame(of: id) }
     func exists(_ id: CGWindowID) -> Bool { frames[id] != nil || SystemWindows().exists(id) }
@@ -132,6 +139,7 @@ final class SimOverride: WindowProvider {
 }
 
 enum WindowList {
+    static let snowOverlayLevel = Int(CGWindowLevelForKey(.normalWindow)) + 1
     static var exposeActive = false
     static var popupFrames: [CGRect] = []
     static let exposeLayers = 18...19
@@ -175,7 +183,7 @@ enum WindowList {
             let rect = CGRect(x: x, y: primaryH - y - h, width: w, height: h)
             guard layer < 20 else { continue }
             if layer > 0 && layer != floatingLayer && layer != quickLookLayer && w * h > screenArea * 0.8 { continue }
-            out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0, pid: pid))
+            out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0, pid: pid, level: layer))
         }
         return out
     }
@@ -233,9 +241,12 @@ private final class AXWindowWatcher {
     private(set) var pid: pid_t = 0
     private var observer: AXObserver?
     private var appElement: AXUIElement?
+    private let onWindowChange: (() -> Void)?
     private let onEvent: (CGWindowID?, CGRect?, Bool) -> Void
+    private var registered: [String] = []
 
-    init(onEvent: @escaping (CGWindowID?, CGRect?, Bool) -> Void) {
+    init(onWindowChange: (() -> Void)? = nil, onEvent: @escaping (CGWindowID?, CGRect?, Bool) -> Void) {
+        self.onWindowChange = onWindowChange
         self.onEvent = onEvent
     }
 
@@ -252,15 +263,22 @@ private final class AXWindowWatcher {
         let callback: AXObserverCallback = { _, element, notification, refcon in
             guard let refcon else { return }
             let watcher = Unmanaged<AXWindowWatcher>.fromOpaque(refcon).takeUnretainedValue()
-            let mini = (notification as String) == (kAXWindowMiniaturizedNotification as String)
-            watcher.handle(element: element, miniaturized: mini)
+            switch notification as String {
+            case kAXWindowMiniaturizedNotification: watcher.handle(element: element, miniaturized: true)
+            case kAXWindowDeminiaturizedNotification: watcher.handle(element: element, miniaturized: false)
+            default: watcher.onWindowChange?()
+            }
         }
         guard AXObserverCreate(newPid, callback, &obs) == .success, let obs else { return }
         let app = AXUIElementCreateApplication(newPid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        let e1 = AXObserverAddNotification(obs, app, kAXWindowMiniaturizedNotification as CFString, refcon)
-        let e2 = AXObserverAddNotification(obs, app, kAXWindowDeminiaturizedNotification as CFString, refcon)
-        guard e1 == .success || e1 == .notificationAlreadyRegistered || e2 == .success || e2 == .notificationAlreadyRegistered else { return }
+        var events = [kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification]
+        if onWindowChange != nil { events += [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification] }
+        registered = events.filter {
+            let event = AXObserverAddNotification(obs, app, $0 as CFString, refcon)
+            return event == .success || event == .notificationAlreadyRegistered
+        }
+        guard !registered.isEmpty else { return }
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
         pid = newPid
         observer = obs
@@ -270,13 +288,13 @@ private final class AXWindowWatcher {
     func detach() {
         if let obs = observer {
             if let app = appElement {
-                AXObserverRemoveNotification(obs, app, kAXWindowMiniaturizedNotification as CFString)
-                AXObserverRemoveNotification(obs, app, kAXWindowDeminiaturizedNotification as CFString)
+                for event in registered { AXObserverRemoveNotification(obs, app, event as CFString) }
             }
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
         }
         observer = nil
         appElement = nil
+        registered.removeAll()
         pid = 0
     }
 
@@ -404,7 +422,10 @@ final class Pile {
     static let maxH: CGFloat = 13 * S
     static let kernel: [CGFloat] = (-5...5).map { exp(-CGFloat($0 * $0) / 8) }
     var dirty = true
-    var heights: [CGFloat] = []
+    var heights: [CGFloat] = [] {
+        didSet { cachedMean = nil }
+    }
+    private var cachedMean: CGFloat?
     var caps: [CGFloat] = []
     var lastSeen = Date()
     var created = Date()
@@ -507,7 +528,12 @@ final class Pile {
         dirty = true
         return got
     }
-    var mean: CGFloat { heights.isEmpty ? 0 : heights.reduce(0, +) / CGFloat(heights.count) }
+    var mean: CGFloat {
+        if let cachedMean { return cachedMean }
+        let mean = heights.isEmpty ? 0 : heights.reduce(0, +) / CGFloat(heights.count)
+        cachedMean = mean
+        return mean
+    }
 }
 
 struct Surface: Equatable {
@@ -1057,7 +1083,7 @@ final class Overlay {
             frontBehavior.insert(.fullScreenAuxiliary)
             backBehavior.insert(.fullScreenAuxiliary)
         }
-        (window, root) = Overlay.makeWindow(screen, level: Int(CGWindowLevelForKey(.dockWindow)) + 1,
+        (window, root) = Overlay.makeWindow(screen, level: WindowList.snowOverlayLevel,
                                             behavior: frontBehavior)
         (backWindow, backRoot) = Overlay.makeWindow(screen, level: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1,
                                                     behavior: backBehavior)
@@ -1350,6 +1376,7 @@ final class Engine {
     var windStillSince: CFTimeInterval = 0
     var windGusts = 0, windDust = 0, windPushed = 0
     var flakePool: [CALayer] = []
+    private var nextFlakeArrival: CFTimeInterval = .infinity
     var lastPileDraw: CFTimeInterval = 0
     var windowSource: WindowProvider = SystemWindows()
     var dockSource: (Overlay) -> (CGFloat, CGFloat, CGFloat)? = { o in o.screen.flatMap { DockGeometry.span(for: $0) } }
@@ -1359,7 +1386,10 @@ final class Engine {
     var lastPlow = CACurrentMediaTime()
     var spawnDebt: CGFloat = 0
     var pileDirty = true
-    var geometryChanged = true
+    var geometryChanged = true {
+        didSet { changedPileGeometry = nil }
+    }
+    private var changedPileGeometry: Set<UInt64>?
     var lastGeometryChange: CFTimeInterval = -.infinity
     var lastGeometryPoll: CFTimeInterval = -.infinity
     lazy var lastRelax = clock()
@@ -1479,7 +1509,9 @@ final class Engine {
         if Engine.shouldSleep() { setPaused(true) }
     }
 
-    private lazy var primaryAXWatcher = AXWindowWatcher { [weak self] wid, frame, mini in
+    private lazy var primaryAXWatcher = AXWindowWatcher(onWindowChange: { [weak self] in
+        self?.scheduleWindowRefresh()
+    }) { [weak self] wid, frame, mini in
         self?.handleAXWindowMinimize(wid: wid, fallbackFrame: frame, miniaturized: mini)
     }
     private lazy var secondaryAXWatcher = AXWindowWatcher { [weak self] wid, frame, mini in
@@ -1497,6 +1529,17 @@ final class Engine {
     private var downTitlebarClick: TitlebarClick?
     var titlebarChecks: [DispatchWorkItem] = []
     var deminiChecks: [DispatchWorkItem] = []
+    private var windowRefreshPending = false
+
+    private func scheduleWindowRefresh() {
+        guard !paused, !windowRefreshPending else { return }
+        windowRefreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.windowRefreshPending = false
+            if !self.paused { self.refreshGeometryAndDraw() }
+        }
+    }
 
     func attachFrontmostWatcher(pid: pid_t? = nil) {
         guard virtualNow == nil, !paused else { primaryAXWatcher.detach(); secondaryAXWatcher.detach(); return }
@@ -1576,8 +1619,9 @@ final class Engine {
         }
     }
 
-    func refreshGeometryAndDraw() {
+    func refreshGeometryAndDraw(checkSpace: Bool = false) {
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        if checkSpace { refreshFullscreenState(force: true) }
         refreshGeometry()
         if geometryChanged {
             redrawPiles(paths: false)
@@ -1620,13 +1664,17 @@ final class Engine {
         if !overlays.isEmpty && fullscreenOverlays.count == overlays.count { return 0.5 }
         if Settings.shared.snowOn || !flakes.isEmpty { return 1.0 / 4 }
         if !props.isEmpty || piles.values.contains(where: { $0.mean > 0.05 }) { return clock() - lastGeometryChange < 2 ? 1.0 / 4 : 1.0 / 2 }
-        return 1.0
+        return geometryChanged || pileDirty || needsWindowPolling ? 1.0 : nil
     }
 
     func updateRate() {
         if virtualNow != nil { return }
         let want = desiredInterval()
-        if want == nil { timer?.invalidate(); timer = nil; stopLink(); interval = 0; return }
+        if want == nil {
+            if !paused, interval > 0 { saveState() }
+            timer?.invalidate(); timer = nil; stopLink(); interval = 0
+            return
+        }
         if predictDrag, want! <= 1.0 / 60 + 1e-6, #available(macOS 14, *), let sc = NSScreen.main ?? NSScreen.screens.first {
             if displayLink == nil {
                 timer?.invalidate(); timer = nil
@@ -1669,19 +1717,27 @@ final class Engine {
                   NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification,
                   NSWorkspace.didUnhideApplicationNotification] {
             ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] note in
+                guard let self else { return }
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let pid = app?.processIdentifier
                 if n == NSWorkspace.didLaunchApplicationNotification || n == NSWorkspace.didTerminateApplicationNotification {
                     DockGeometry.invalidate()
                 }
-                guard let self else { return }
                 if n == NSWorkspace.didActivateApplicationNotification {
-                    let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                    self.attachFrontmostWatcher(pid: app?.processIdentifier)
-                } else if n == NSWorkspace.didTerminateApplicationNotification,
-                          let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
-                    if self.primaryAXWatcher.pid == app.processIdentifier { self.primaryAXWatcher.detach() }
-                    if self.secondaryAXWatcher.pid == app.processIdentifier { self.secondaryAXWatcher.detach() }
-                } else if n == NSWorkspace.didHideApplicationNotification {
-                    self.lastAppHide = self.clock()
+                    if let pid, app?.isHidden == false { self.setApplicationHidden(pid, hidden: false) }
+                    self.refreshDesktopTransition()
+                    DispatchQueue.main.async { [weak self] in self?.attachFrontmostWatcher() }
+                    return
+                }
+                if n == NSWorkspace.didHideApplicationNotification || n == NSWorkspace.didUnhideApplicationNotification {
+                    if let pid { self.setApplicationHidden(pid, hidden: n == NSWorkspace.didHideApplicationNotification) }
+                    self.refreshDesktopTransition()
+                    return
+                }
+                if n == NSWorkspace.didTerminateApplicationNotification, let pid {
+                    self.hiddenApplications.remove(pid)
+                    if self.primaryAXWatcher.pid == pid { self.primaryAXWatcher.detach() }
+                    if self.secondaryAXWatcher.pid == pid { self.secondaryAXWatcher.detach() }
                 }
                 self.lastGeometryChange = self.clock()
                 self.refreshGeometryAndDraw()
@@ -1760,11 +1816,11 @@ final class Engine {
 
     func dropAllFlakes() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        for f in flakes { f.layer.removeAllAnimations(); f.layer.removeFromSuperlayer(); flakePool.append(f.layer) }
-        for f in spills { f.layer.removeFromSuperlayer(); f.layer.opacity = 1; flakePool.append(f.layer) }
-        for d in meltDrops { d.layer.removeFromSuperlayer(); d.layer.opacity = 1; meltDropPool.append(d.layer) }
-        for sp in campfireSparks { sp.layer.removeFromSuperlayer(); sp.layer.opacity = 1; sparkPool.append(sp.layer) }
-        for st in campfireSteams { st.layer.removeFromSuperlayer(); st.layer.opacity = 1; steamPool.append(st.layer) }
+        for f in flakes { f.layer.removeAllAnimations(); f.layer.removeFromSuperlayer() }
+        for f in spills { f.layer.removeFromSuperlayer() }
+        for d in meltDrops { d.layer.removeFromSuperlayer() }
+        for sp in campfireSparks { sp.layer.removeFromSuperlayer() }
+        for st in campfireSteams { st.layer.removeFromSuperlayer() }
         spills.removeAll()
         for d in waterDrops { d.layer.removeFromSuperlayer() }
         waterDrops.removeAll()
@@ -1774,6 +1830,11 @@ final class Engine {
         meltWaterDebt = 0; sparkDebt = 0
         CATransaction.commit()
         flakes.removeAll()
+        nextFlakeArrival = .infinity
+        flakePool.removeAll()
+        meltDropPool.removeAll()
+        sparkPool.removeAll()
+        steamPool.removeAll()
     }
 
     func rebuildOverlays() {
@@ -1834,6 +1895,7 @@ final class Engine {
         if expose { return }
         popupFrames = windowSource.popupFrames
         refreshFullscreenState()
+        if !hiddenApplications.isEmpty { list.removeAll { hiddenApplications.contains($0.pid) } }
         if reconcilingDrag, let d = drag, d.confirmed {
             if let frame = list.first(where: { $0.id == d.id })?.frame ?? windowSource.frame(of: d.id) {
                 reconcileDrag(with: frame)
@@ -1841,7 +1903,7 @@ final class Engine {
         }
         if let d = drag, d.confirmed, let i = list.firstIndex(where: { $0.id == d.id }),
            let cur = wins.first(where: { $0.id == d.id }) {
-            list[i] = Win(id: d.id, frame: cur.frame, z: list[i].z, surface: list[i].surface, pid: list[i].pid)
+            list[i] = list[i].moved(to: cur.frame)
         }
         if !minimizingWindows.isEmpty {
             let present = Set(list.lazy.map(\.id))
@@ -1862,7 +1924,7 @@ final class Engine {
                     continue
                 }
                 if (narrower && shorter) || (down > 0 && (narrower || shorter)) {
-                    list[i] = Win(id: w.id, frame: click.frame, z: w.z, surface: true, pid: w.pid)
+                    list[i] = w.moved(to: click.frame)
                     continue
                 }
             }
@@ -1892,21 +1954,34 @@ final class Engine {
     private var lastFullscreenCheck: CFTimeInterval = -.infinity
     private var lastSpaceSwitch: CFTimeInterval = -.infinity
     private var lastAppHide: CFTimeInterval = -.infinity
-    var spaceChecks: [DispatchWorkItem] = []
+    private var hiddenApplications = Set<pid_t>()
+    private var desktopChecks: [DispatchWorkItem] = []
+
+    func setApplicationHidden(_ pid: pid_t, hidden: Bool) {
+        if hidden {
+            hiddenApplications.insert(pid)
+            lastAppHide = clock()
+        } else {
+            hiddenApplications.remove(pid)
+        }
+    }
 
     func scheduleSpaceRefresh() {
         lastSpaceSwitch = clock()
-        guard virtualNow == nil else { return }
-        spaceChecks.forEach { $0.cancel() }
-        spaceChecks = [0, 0.25].map { delay in
+        refreshDesktopTransition()
+    }
+
+    private func refreshDesktopTransition() {
+        guard virtualNow == nil, !paused else { return }
+        lastGeometryChange = clock()
+        desktopChecks.forEach { $0.cancel() }
+        desktopChecks.removeAll()
+        refreshGeometryAndDraw(checkSpace: true)
+        guard needsWindowPolling || Settings.shared.campfireOn else { return }
+        desktopChecks = [0.016, 0.064, 0.16, 0.25].map { delay in
             let item = DispatchWorkItem { [weak self] in
                 guard let self, !self.paused else { return }
-                CATransaction.begin(); CATransaction.setDisableActions(true)
-                self.refreshFullscreenState(force: true)
-                self.refreshGeometry()
-                if self.geometryChanged { self.redrawPiles(paths: false); self.geometryChanged = false }
-                self.updateProps(dt: 0)
-                CATransaction.commit()
+                self.refreshGeometryAndDraw(checkSpace: true)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
             return item
@@ -1961,7 +2036,7 @@ final class Engine {
             kept.reserveCapacity(flakes.count)
             for f in flakes {
                 if added.contains(where: { $0 < overlays.count && overlays[$0] === f.overlay }) {
-                    f.layer.removeAllAnimations(); f.layer.removeFromSuperlayer(); flakePool.append(f.layer)
+                    recycleFlakeLayer(f.layer)
                 } else {
                     kept.append(f)
                 }
@@ -2002,8 +2077,8 @@ final class Engine {
             let fs = fullscreenOverlays.contains(i)
             let frontTo: Float = (expose || fs) ? 0 : 1
             let backTo: Float = fs ? 0 : 1
-            let frontDur: CFTimeInterval = animated ? ((expose || fs) ? 0.08 : 0.25) : 0
-            let backDur: CFTimeInterval = animated ? (fs ? 0.08 : 0.25) : 0
+            let frontDur: CFTimeInterval = animated && !fs ? (expose ? 0.08 : 0.25) : 0
+            let backDur: CFTimeInterval = animated && !fs ? 0.25 : 0
             fadeLayer(o.clip, to: frontTo, duration: frontDur)
             fadeLayer(o.backClip, to: backTo, duration: backDur)
         }
@@ -2012,7 +2087,7 @@ final class Engine {
     func moveDragged(to f: CGRect) {
         guard let d = drag, let i = wins.firstIndex(where: { $0.id == d.id }), wins[i].frame != f else { return }
         let old = wins[i]
-        let moved = Win(id: old.id, frame: f, z: old.z, surface: old.surface, pid: old.pid)
+        let moved = old.moved(to: f)
         let actionsDisabled = CATransaction.disableActions()
         CATransaction.setDisableActions(true)
         defer { CATransaction.setDisableActions(actionsDisabled) }
@@ -2069,13 +2144,13 @@ final class Engine {
         if let click = downTitlebarClick, click.id == d.id,
            f.width < click.frame.width || f.height < click.frame.height { return }
         var list = wins
-        list[i] = Win(id: d.id, frame: f, z: list[i].z, surface: list[i].surface, pid: list[i].pid)
+        list[i] = list[i].moved(to: f)
         applyWins(list)
     }
 
     func applyWins(_ list: [Win]) {
         let previousWins = wins
-        let windowsChanged = !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface })
+        let windowsChanged = !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface && $0.level == $1.level })
         if windowsChanged {
             lastGeometryChange = clock()
         }
@@ -2095,16 +2170,13 @@ final class Engine {
             }
         }
         let surfacesChanged = s != surfaces
-        if windowsChanged || surfacesChanged {
-            geometryChanged = true
-            segments = s.mapValues(visibleSegments)
-        }
+        if windowsChanged || surfacesChanged { updatePileGeometry(s, previousWins: previousWins) }
         if surfacesChanged {
             lastGeometryChange = clock()
             let previous = surfaces
             surfaces = s
             orderedSurfaces = s.values.sorted { $0.top > $1.top }
-            for (k, surf) in s {
+            for (k, surf) in s where previous[k] != surf || piles[k] == nil {
                 let pile = piles[k] ?? Pile()
                 piles[k] = pile
                 var removed: [(x: CGFloat, y: CGFloat, area: CGFloat)] = []
@@ -2141,6 +2213,34 @@ final class Engine {
         for k in surfaces.keys { piles[k]?.lastSeen = nowDate }
     }
 
+    private func updatePileGeometry(_ next: [UInt64: Surface], previousWins: [Win]) {
+        guard wins.elementsEqual(previousWins, by: {
+            $0.id == $1.id && $0.z == $1.z && $0.level == $1.level && $0.surface == $1.surface
+        }) else {
+            geometryChanged = true
+            segments = next.mapValues(visibleSegments)
+            return
+        }
+        let moved = zip(previousWins, wins).filter { $0.frame != $1.frame }
+        var affected = Set<UInt64>()
+        for (key, surface) in next {
+            let band = snowBand(surface)
+            if surfaces[key] != surface || moved.contains(where: { old, new in
+                new.z < surface.z && (old.frame.intersects(band) || new.frame.intersects(band))
+            }) {
+                segments[key] = visibleSegments(surface)
+                affected.insert(key)
+            }
+        }
+        for key in surfaces.keys where next[key] == nil { segments[key] = nil }
+        if geometryChanged {
+            changedPileGeometry?.formUnion(affected)
+        } else if !affected.isEmpty || next.count != surfaces.count {
+            geometryChanged = true
+            changedPileGeometry = affected
+        }
+    }
+
     private func logDraggedFrame(_ w: Win) {
         guard lagLog != nil, w.frame.origin != lagLast else { return }
         lagLast = w.frame.origin
@@ -2152,7 +2252,8 @@ final class Engine {
         guard s.z >= 0 else { return segs }
         for w in wins where w.z < s.z {
             let f = w.frame
-            guard f.minY < s.top + Pile.maxH, f.maxY > s.top - 2 else { continue }
+            guard f.minY < s.top + Pile.maxH, f.maxY > s.top - 2,
+                  f.minX < s.maxX, f.maxX > s.minX else { continue }
             var next: [(CGFloat, CGFloat)] = []
             for (a, b) in segs {
                 if f.maxX <= a || f.minX >= b { next.append((a, b)); continue }
@@ -2167,6 +2268,12 @@ final class Engine {
 
     func isVisible(_ k: UInt64, _ gx: CGFloat) -> Bool {
         segments[k]?.contains { gx >= $0.0 && gx <= $0.1 } ?? false
+    }
+
+    private var needsWindowPolling: Bool {
+        if Settings.shared.snowOn || !flakes.isEmpty || !props.isEmpty || !plows.isEmpty ||
+            !spills.isEmpty || !waterDrops.isEmpty || !meltDrops.isEmpty || roll != nil { return true }
+        return piles.values.contains { $0.mean > 0.05 || $0.icicles.contains { $0.length > 0 } }
     }
 
     func tick() {
@@ -2187,7 +2294,9 @@ final class Engine {
             if tickCount % 8 == 0 { refreshGeometry() } else { refreshDragged() }
         } else if Settings.shared.campfireOn && now - lastGeometryPoll >= 0.25 {
             refreshGeometry()
-        } else if now - lastGeometryPoll >= (now - lastGeometryChange < 2 ? 0.25 : 0.5) { refreshGeometry() }
+        } else if now - lastGeometryPoll >= (now - lastGeometryChange < 2 ? 0.25 : 0.5) && needsWindowPolling {
+            refreshGeometry()
+        }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if virtualNow == nil, !paused, now - lastMelt >= 2 {
             let elapsed = now - lastMelt; lastMelt = now
@@ -2342,6 +2451,7 @@ final class Engine {
             }
             flakes[i] = Flake(overlay: o, layer: f.layer, startAt: now, fromY: current.y, toY: endY - o.frame.minY,
                               arriveAt: now + duration + 0.12, key: surface?.key, localX: lx, area: f.area)
+            nextFlakeArrival = min(nextFlakeArrival, flakes[i].arriveAt)
             pushed += 1; windPushed += 1
         }
         if now - lastDust >= 0.1, abs(velocity.x) > 300,
@@ -2564,27 +2674,27 @@ final class Engine {
     }
 
     func updateFlakes(dt: CGFloat, now: CFTimeInterval) {
-        if !flakes.isEmpty {
-            var kept: [Flake] = []
-            kept.reserveCapacity(flakes.count)
+        if !flakes.isEmpty, virtualNow != nil || now >= nextFlakeArrival {
+            nextFlakeArrival = .infinity
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            for f in flakes {
+            flakes.removeAll { f in
                 if now < f.arriveAt {
+                    nextFlakeArrival = min(nextFlakeArrival, f.arriveAt)
                     if virtualNow != nil {
                         let k = min(1, (now - f.startAt) / max(0.001, f.arriveAt - 0.12 - f.startAt))
                         f.layer.position.y = f.fromY + (f.toY - f.fromY) * CGFloat(k)
                     }
-                    kept.append(f); continue
+                    return false
                 }
                 if let k = f.key, let pile = piles[k] {
                     pile.deposit(at: f.localX, area: f.area)
                     for _ in 0..<Int(demoBoost) - 1 { pile.deposit(at: f.localX + .random(in: -60...60), area: f.area) }
                     pileDirty = true
                 }
-                f.layer.removeAllAnimations(); f.layer.removeFromSuperlayer(); flakePool.append(f.layer)
+                recycleFlakeLayer(f.layer)
+                return true
             }
             CATransaction.commit()
-            flakes = kept
         }
         guard Settings.shared.snowOn else { return }
         let intensity = Settings.shared.intensity
@@ -2625,8 +2735,10 @@ final class Engine {
                     layer.add(a, forKey: "fall")
                     addSway(layer, duration: dur)
                 } else { layer.position.y = startY - f.minY }
+                let arrival = now + dur + 0.12
+                nextFlakeArrival = min(nextFlakeArrival, arrival)
                 flakes.append(Flake(overlay: o, layer: layer, startAt: now, fromY: startY - f.minY, toY: endY - f.minY,
-                                    arriveAt: now + dur + 0.12, key: key, localX: lx,
+                                    arriveAt: arrival, key: key, localX: lx,
                                     area: 0.6 * .pi * r * r))
             }
         }
@@ -2663,6 +2775,12 @@ final class Engine {
         l.borderColor = NSColor(calibratedRed: 0.55, green: 0.62, blue: 0.75, alpha: 0.4).cgColor
         l.borderWidth = 0.5
         return l
+    }
+
+    private func recycleFlakeLayer(_ layer: CALayer) {
+        layer.removeAllAnimations()
+        layer.removeFromSuperlayer()
+        if flakePool.count < 128 { flakePool.append(layer) }
     }
 
     func poof(_ m: Prop, on s: Surface) {
@@ -2775,7 +2893,7 @@ final class Engine {
                 f.layer.opacity = Float(max(0, min(1, f.ttl / 0.25)))
             }
             if landed || f.pos.y < bottom || f.ttl <= 0 {
-                f.layer.removeFromSuperlayer(); f.layer.opacity = 1; flakePool.append(f.layer)
+                recycleFlakeLayer(f.layer)
             } else {
                 let o = overlays[overlayIndex(for: f.pos)]
                 if f.layer.superlayer !== o.actors { o.actors.addSublayer(f.layer) }
@@ -2958,7 +3076,10 @@ final class Engine {
         let R = Engine.windowCorner
         let band = snowBand(surf)
         var occ: CGPath?
-        for w in wins where w.z < surf.z && w.frame.intersects(band) {
+        for w in wins where !w.coversSnowOverlay && w.z < surf.z && w.frame.intersects(band) {
+            if w.frame.insetBy(dx: R, dy: 0).contains(band) || w.frame.insetBy(dx: 0, dy: R).contains(band) {
+                return CGMutablePath()
+            }
             let rr = CGPath(roundedRect: w.frame, cornerWidth: R, cornerHeight: R, transform: nil)
             occ = occ.map { $0.union(rr) } ?? rr
         }
@@ -2969,7 +3090,7 @@ final class Engine {
     func occluderSignature(_ surf: Surface) -> [CGRect] {
         guard surf.z > 0 else { return [] }
         let band = snowBand(surf)
-        return wins.filter { $0.z < surf.z && $0.frame.intersects(band) }.map { $0.frame.offsetBy(dx: -surf.minX, dy: -surf.top) }
+        return wins.filter { !$0.coversSnowOverlay && $0.z < surf.z && $0.frame.intersects(band) }.map { $0.frame.offsetBy(dx: -surf.minX, dy: -surf.top) }
     }
 
     func redrawPiles(paths: Bool = true) {
@@ -2978,15 +3099,22 @@ final class Engine {
             pileViews[k] = nil
         }
         let meltOn = Settings.shared.meltOn
+        if let changedPileGeometry, !(paths && pileDirty) {
+            for key in changedPileGeometry {
+                if let surf = surfaces[key] { redrawPile(surf, paths: paths, geometry: true, meltOn: meltOn) }
+            }
+            return
+        }
         for surf in surfaces.values {
-            redrawPile(surf, paths: paths, geometry: geometryChanged, meltOn: meltOn)
+            let geometry = geometryChanged && (changedPileGeometry?.contains(surf.key) ?? true)
+            redrawPile(surf, paths: paths, geometry: geometry, meltOn: meltOn)
         }
     }
 
     private func redrawPile(_ surf: Surface, paths: Bool, geometry: Bool, meltOn: Bool) {
         let k = surf.key
         guard let pile = piles[k], pile.heights.count > 1 else { return }
-        let empty = (pile.mean <= 0.05 && !pile.icicles.contains { $0.length > 0 }) || (segments[k] ?? []).isEmpty
+        let empty = pile.mean <= 0.05 && !pile.icicles.contains { $0.length > 0 }
         if empty {
             if let v = pileViews[k], !v.container.isHidden { v.container.isHidden = true }
             return
@@ -2995,7 +3123,6 @@ final class Engine {
         pileViews[k] = view
         let o = overlays[overlayIndex(for: CGPoint(x: surf.minX + surf.width / 2, y: surf.top))]
         if view.container.superlayer !== o.piles { o.piles.addSublayer(view.container) }
-        if view.container.isHidden { view.container.isHidden = false }
         let z = CGFloat(-surf.z)
         if view.container.zPosition != z { view.container.zPosition = z }
         let position = o.local(CGPoint(x: surf.minX, y: surf.top))
@@ -3007,13 +3134,15 @@ final class Engine {
             if widthChanged || sig != view.occSig || view.width < 0 {
                 view.occSig = sig
                 if !sig.isEmpty, let c = clipPath(surf) {
-                    let band = c.boundingBoxOfPath
+                    let band = snowBand(surf)
                     view.mask.frame = band.applying(toLocal)
                     view.mask.path = c.copy(using: [CGAffineTransform(translationX: -band.minX, y: -band.minY)])
                     view.container.mask = view.mask
                 } else { view.container.mask = nil }
             }
         }
+        let hidden = view.container.mask != nil && view.mask.path?.isEmpty == true
+        if view.container.isHidden != hidden { view.container.isHidden = hidden }
         if view.icicles.isHidden == meltOn { view.icicles.isHidden = !meltOn }
         if meltOn && (pile.icicleDirty || geometry || widthChanged || view.needsPath) {
             if pile.icicles.contains(where: { $0.length > 0 }) {
@@ -3243,14 +3372,15 @@ final class Engine {
         var hidden = false
         if let k = m.host, let s = surfaces[k], s.z > 0 {
             let probe = CGPoint(x: m.pos.x, y: m.pos.y + min(16 * S, m.height / 2))
-            hidden = wins.contains { $0.z < s.z && $0.frame.contains(probe) }
+            hidden = wins.contains { !$0.coversSnowOverlay && $0.z < s.z && $0.frame.contains(probe) }
         }
         m.layer.isHidden = hidden
         m.deco?.isHidden = hidden || m.host == nil
     }
 
     func prop(at p: CGPoint, ballsOnly: Bool = false) -> Prop? {
-        props.last {
+        guard !wins.contains(where: { $0.coversSnowOverlay && $0.frame.contains(p) }) else { return nil }
+        return props.last {
             if ballsOnly && ($0.kind != .ball || !$0.grounded) { return false }
             let pad: CGFloat = ballsOnly ? 4 : 0
             return !$0.layer.isHidden && CGRect(x: $0.pos.x - $0.halfWidth - pad, y: $0.pos.y - 2 - pad,
@@ -4396,7 +4526,7 @@ final class Engine {
             if let longest = lengths.max() { out += "icicles key=\(k) n=\(lengths.count) maxLen=\(longest)\n" }
         }
         out += "axTrusted=\(AXIsProcessTrusted()) dockAX=\(DockGeometry.debugAXFrame.map { "\(Int($0.minX))..\(Int($0.maxX)) top=\(Int($0.maxY))" } ?? "nil")\n"
-        for w in wins { out += "win id=\(w.id) z=\(w.z) surface=\(w.surface) frame=\(w.frame)\n" }
+        for w in wins { out += "win id=\(w.id) z=\(w.z) layer=\(w.level) surface=\(w.surface) frame=\(w.frame)\n" }
         for (k, p) in piles.sorted(by: { $0.key < $1.key }) where p.mean > 0.05 {
             out += "pile key=\(k) mean=\(String(format: "%.2f", p.mean)) n=\(p.heights.count) inList=\(surfaces[k] != nil)\n"
         }
@@ -4407,7 +4537,11 @@ final class Engine {
         }
         try? out.write(toFile: NSTemporaryDirectory() + "macsnow-debug.txt", atomically: true, encoding: .utf8)
     }
-    func fillAll() { piles.values.forEach { $0.fill() }; pileDirty = true; geometryChanged = true }
+    func fillAll() {
+        piles.values.forEach { $0.fill() }
+        pileDirty = true; geometryChanged = true
+        updateRate()
+    }
 
     func demoRoll() {
         guard let w = demoTargets().first else { return }
@@ -4476,8 +4610,7 @@ final class Updater {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = Engine()
     var item: NSStatusItem!
-    var panel: FloatingMenuPanel!
-    var hostingController: NSHostingController<MenuPopoverView>!
+    var panel: FloatingMenuPanel?
     var menuModel: MenuModel!
     var updater: Updater?
     var popoverMonitor: Any?
@@ -4511,24 +4644,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 quit: { [weak self] in self?.quit() }
             )
         )
-        hostingController = NSHostingController(rootView: MenuPopoverView(model: menuModel))
-
-        panel = FloatingMenuPanel(
-            contentRect: NSRect(x: 0, y: 0, width: MenuPopoverView.contentWidth, height: 500),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = .popUpMenu
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary, .ignoresCycle]
-        panel.isReleasedWhenClosed = false
-        panel.isMovable = false
-        panel.contentViewController = hostingController
-        panel.onEscape = { [weak self] in self?.closePopover() }
-
         engine.onStateChange = { [weak self] in
             self?.updateStatusIcon()
             self?.menuModel?.refresh()
@@ -4554,14 +4669,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @MainActor @objc func togglePopover(_ sender: Any?) {
-        if panel.isVisible {
+        if panel?.isVisible == true {
             closePopover()
             return
         }
         guard let b = item.button else { return }
         openGeneration += 1
         menuModel.refresh()
-        hostingController.rootView = MenuPopoverView(model: menuModel)
+        let hostingController = NSHostingController(rootView: MenuPopoverView(model: menuModel))
+        let panel = FloatingMenuPanel(
+            contentRect: NSRect(x: 0, y: 0, width: MenuPopoverView.contentWidth, height: 500),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.level = .popUpMenu
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary, .ignoresCycle]
+        panel.isReleasedWhenClosed = false
+        panel.isMovable = false
+        panel.contentViewController = hostingController
+        panel.onEscape = { [weak self] in self?.closePopover() }
+        self.panel = panel
         hostingController.view.layoutSubtreeIfNeeded()
         let width = MenuPopoverView.contentWidth
         let naturalHeight = ceil(hostingController.view.fittingSize.height)
@@ -4611,7 +4742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
         refreshTimer?.invalidate()
         refreshTimer = nil
-        guard panel.isVisible else { return }
+        guard let panel, panel.isVisible else { return }
         let gen = openGeneration
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.10
@@ -4619,7 +4750,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }, completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self, self.openGeneration == gen else { return }
-                self.panel.orderOut(nil)
+                self.panel?.orderOut(nil)
+                self.panel = nil
             }
         })
     }
