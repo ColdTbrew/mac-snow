@@ -9,12 +9,14 @@ final class FakeWindows: WindowProvider {
         let kind: Kind
         var visible = true
         var surface = true
+        var level = 0
+        var pid: pid_t = 0
     }
     enum Kind { case finder, music, notes }
     var list: [W] = []
 
     func fetch() -> [Win] {
-        list.filter { $0.visible }.enumerated().map { Win(id: $1.id, frame: $1.frame, z: $0, surface: $1.surface) }
+        list.filter { $0.visible }.enumerated().map { Win(id: $1.id, frame: $1.frame, z: $0, surface: $1.surface, pid: $1.pid, level: $1.level) }
     }
     func frame(of id: CGWindowID) -> CGRect? { list.first { $0.id == id && $0.visible }?.frame }
     func exists(_ id: CGWindowID) -> Bool { list.contains { $0.id == id } }
@@ -550,7 +552,7 @@ enum Showcase {
         let hostFrame = CGRect(x: 180, y: 200, width: 300, height: 300)
         let peekFrame = CGRect(x: 20, y: 40, width: 1380, height: 800)
         fake.list = [
-            .init(id: 200, frame: hostFrame, title: "Window", kind: .notes),
+            .init(id: 200, frame: hostFrame, title: "Window", kind: .notes, pid: 200),
         ]
         engine.refreshGeometryAndDraw()
         let previewHost: UInt64 = 200
@@ -561,7 +563,12 @@ enum Showcase {
         engine.addProp(previewSnowman, on: previewHost, atX: hostFrame.midX, fromY: hostFrame.maxY)
         step(30)
         precondition(engine.pileViews[previewHost]?.container.isHidden == false && !previewSnowman.layer.isHidden)
-        fake.list.insert(.init(id: 201, frame: peekFrame, title: "Quick Look", kind: .notes, surface: false), at: 0)
+        fake.list.insert(.init(id: 201, frame: peekFrame, title: "Preview", kind: .notes, surface: false, level: WindowList.snowOverlayLevel + 1), at: 0)
+        engine.refreshGeometryAndDraw()
+        precondition(engine.surfaces[201] == nil && engine.pileViews[previewHost]?.container.mask == nil)
+        precondition(engine.pileViews[previewHost]?.container.isHidden == false && !previewSnowman.layer.isHidden)
+        precondition(engine.prop(at: CGPoint(x: previewSnowman.pos.x, y: previewSnowman.pos.y + 10)) == nil)
+        fake.list[0].level = 0
         engine.refreshGeometryAndDraw()
         precondition(engine.surfaces[201] == nil && engine.pileViews[previewHost]?.container.isHidden == true && previewSnowman.layer.isHidden)
         fake.list[0].frame.origin.x = hostFrame.midX + 40
@@ -571,7 +578,19 @@ enum Showcase {
         fake.list.removeFirst()
         engine.refreshGeometryAndDraw()
         precondition(engine.pileViews[previewHost]?.container.mask == nil && engine.piles[previewHost] === previewPile)
-        print("Quick Look: covered snow hidden, mask updated on movement, pile preserved on close")
+        print("Window occlusion: native panel left to the compositor, regular window mask updated, pile preserved")
+
+        engine.setApplicationHidden(200, hidden: true)
+        engine.refreshGeometryAndDraw()
+        precondition(fake.list.first?.visible == true && engine.surfaces[previewHost] == nil)
+        precondition(engine.pileViews[previewHost] == nil && previewSnowman.layer.isHidden)
+        engine.setApplicationHidden(200, hidden: false)
+        engine.refreshGeometryAndDraw()
+        precondition(engine.piles[previewHost] === previewPile && !previewSnowman.layer.isHidden)
+        engine.setApplicationHidden(200, hidden: true)
+        engine.refreshGeometryAndDraw()
+        precondition(engine.pileViews[previewHost] == nil && previewSnowman.layer.isHidden)
+        print("Fast application switching: hidden notification overrides stale windows and restores the same snow")
 
         print("showcase: \(frameNo) frames -> \(outDir)")
     }
