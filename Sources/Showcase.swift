@@ -8,12 +8,13 @@ final class FakeWindows: WindowProvider {
         let title: String
         let kind: Kind
         var visible = true
+        var surface = true
     }
     enum Kind { case finder, music, notes }
     var list: [W] = []
 
     func fetch() -> [Win] {
-        list.filter { $0.visible }.enumerated().map { Win(id: $1.id, frame: $1.frame, z: $0, surface: true) }
+        list.filter { $0.visible }.enumerated().map { Win(id: $1.id, frame: $1.frame, z: $0, surface: $1.surface) }
     }
     func frame(of id: CGWindowID) -> CGRect? { list.first { $0.id == id && $0.visible }?.frame }
     func exists(_ id: CGWindowID) -> Bool { list.contains { $0.id == id } }
@@ -545,6 +546,32 @@ enum Showcase {
                      keyboardSpills.allSatisfy { $0.pos.y >= minimizeFrame.maxY - 2 * S },
                      "keyboard minimize should spill from the last stable window top")
         print("window minimize: Space preserved snow, titlebar and keyboard spills started at the original window top, restore started empty")
+
+        let hostFrame = CGRect(x: 180, y: 200, width: 300, height: 300)
+        let peekFrame = CGRect(x: 20, y: 40, width: 1380, height: 800)
+        fake.list = [
+            .init(id: 200, frame: hostFrame, title: "Window", kind: .notes),
+        ]
+        engine.refreshGeometryAndDraw()
+        let previewHost: UInt64 = 200
+        let previewPile = engine.piles[previewHost]!
+        previewPile.fill()
+        engine.pileDirty = true
+        let previewSnowman = Prop(kind: .snowman, scale: S, withBalls: true)
+        engine.addProp(previewSnowman, on: previewHost, atX: hostFrame.midX, fromY: hostFrame.maxY)
+        step(30)
+        precondition(engine.pileViews[previewHost]?.container.isHidden == false && !previewSnowman.layer.isHidden)
+        fake.list.insert(.init(id: 201, frame: peekFrame, title: "Quick Look", kind: .notes, surface: false), at: 0)
+        engine.refreshGeometryAndDraw()
+        precondition(engine.surfaces[201] == nil && engine.pileViews[previewHost]?.container.isHidden == true && previewSnowman.layer.isHidden)
+        fake.list[0].frame.origin.x = hostFrame.midX + 40
+        engine.refreshGeometryAndDraw()
+        precondition(engine.pileViews[previewHost]?.container.isHidden == false && !previewSnowman.layer.isHidden)
+        precondition(engine.pileViews[previewHost]?.container.mask != nil)
+        fake.list.removeFirst()
+        engine.refreshGeometryAndDraw()
+        precondition(engine.pileViews[previewHost]?.container.mask == nil && engine.piles[previewHost] === previewPile)
+        print("Quick Look: covered snow hidden, mask updated on movement, pile preserved on close")
 
         print("showcase: \(frameNo) frames -> \(outDir)")
     }

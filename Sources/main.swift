@@ -140,7 +140,9 @@ enum WindowList {
         let screens = NSScreen.screens
         let primaryH = screens.first?.frame.height ?? 0
         let me = ProcessInfo.processInfo.processIdentifier
+        let floatingLayer = Int(CGWindowLevelForKey(.floatingWindow))
         let popupLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
+        let quickLookLayer = Int(CGWindowLevelForKey(.modalPanelWindow)) + 1
         var out: [Win] = []
         var popups: [CGRect] = []
         var screenArea: CGFloat = 1
@@ -172,7 +174,7 @@ enum WindowList {
             guard w >= 80, h >= 50 else { continue }
             let rect = CGRect(x: x, y: primaryH - y - h, width: w, height: h)
             guard layer < 20 else { continue }
-            if layer > 0 && w * h > screenArea * 0.8 { continue }
+            if layer > 0 && layer != floatingLayer && layer != quickLookLayer && w * h > screenArea * 0.8 { continue }
             out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0, pid: pid))
         }
         return out
@@ -2073,7 +2075,8 @@ final class Engine {
 
     func applyWins(_ list: [Win]) {
         let previousWins = wins
-        if !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface }) {
+        let windowsChanged = !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface })
+        if windowsChanged {
             lastGeometryChange = clock()
         }
         wins = list
@@ -2091,15 +2094,17 @@ final class Engine {
                 s[Engine.dockKey(i)] = Surface(key: Engine.dockKey(i), minX: a, maxX: b, top: t, z: -1)
             }
         }
-        if s != surfaces {
+        let surfacesChanged = s != surfaces
+        if windowsChanged || surfacesChanged {
+            geometryChanged = true
+            segments = s.mapValues(visibleSegments)
+        }
+        if surfacesChanged {
             lastGeometryChange = clock()
             let previous = surfaces
             surfaces = s
             orderedSurfaces = s.values.sorted { $0.top > $1.top }
-            geometryChanged = true
-            segments = [:]
             for (k, surf) in s {
-                segments[k] = visibleSegments(surf)
                 let pile = piles[k] ?? Pile()
                 piles[k] = pile
                 var removed: [(x: CGFloat, y: CGFloat, area: CGFloat)] = []
