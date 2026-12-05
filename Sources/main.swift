@@ -323,37 +323,65 @@ private final class AXWindowWatcher {
 
 enum DockGeometry {
     static let topInset: CGFloat = 4
-    private static var cache: [ObjectIdentifier: ((CGFloat, CGFloat, CGFloat)?, CFTimeInterval)] = [:]
+    private static var spans: [CGDirectDisplayID: (CGFloat, CGFloat, CGFloat)] = [:]
     private static var axFrame: CGRect?
+    private static var lastCheck: CFTimeInterval = -.infinity
     static var debugAXFrame: CGRect? { axFrame }
-    private static var lastAXCheck: CFTimeInterval = -.infinity
-    static func invalidate() { cache.removeAll(); lastAXCheck = -.infinity }
-    static func span(for screen: NSScreen) -> (CGFloat, CGFloat, CGFloat)? {
-        let now = CACurrentMediaTime()
-        if now - lastAXCheck >= 2 {
-            lastAXCheck = now
-            let measured = AXIsProcessTrusted() ? accessibilityFrame() : nil
-            if measured != axFrame { axFrame = measured; cache.removeAll() }
-        }
-        let key = ObjectIdentifier(screen)
-        if let c = cache[key], now - c.1 < 30 { return c.0 }
-        let v = compute(screen)
-        cache[key] = (v, now)
-        return v
+
+    static func invalidate() { lastCheck = -.infinity }
+
+    private static func displayID(_ screen: NSScreen) -> CGDirectDisplayID? {
+        (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
     }
 
-    private static func accessibilityFrame() -> CGRect? {
+    static func span(for screen: NSScreen) -> (CGFloat, CGFloat, CGFloat)? {
+        let now = CACurrentMediaTime()
+        if now - lastCheck >= 2 {
+            lastCheck = now
+            refresh()
+        }
+        guard let id = displayID(screen) else { return nil }
+        return spans[id]
+    }
+
+    private static func refresh() {
+        spans.removeAll(keepingCapacity: true)
+        axFrame = nil
+        let dock = UserDefaults(suiteName: "com.apple.dock")
+        guard !(dock?.bool(forKey: "autohide") ?? false),
+              (dock?.string(forKey: "orientation") ?? "bottom") == "bottom" else { return }
+        let screens = NSScreen.screens
+        let candidates = screens.map { (screen: $0, frame: $0.frame, visible: $0.visibleFrame) }
+            .filter { $0.visible.minY > $0.frame.minY }
+        guard !candidates.isEmpty else { return }
+
+        if AXIsProcessTrusted(), let measured = accessibilityFrame(primaryTop: screens.first?.frame.maxY ?? 0) {
+            axFrame = measured
+            for (screen, frame, visible) in candidates {
+                if let id = displayID(screen), let span = measuredSpan(measured, screen: frame, visible: visible) {
+                    spans[id] = span
+                    return
+                }
+            }
+        }
+        if let candidate = candidates.max(by: {
+            $0.visible.minY - $0.frame.minY < $1.visible.minY - $1.frame.minY
+        }), let id = displayID(candidate.screen) {
+            spans[id] = estimatedSpan(screen: candidate.frame, visible: candidate.visible, dock: dock)
+        }
+    }
+
+    private static func accessibilityFrame(primaryTop: CGFloat) -> CGRect? {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
               let children = value as? [AXUIElement] else { return nil }
-        var best: CGRect?, bestIsList = false
-        let primaryH = NSScreen.screens.first?.frame.height ?? 0
         for child in children {
             var role: CFTypeRef?, position: CFTypeRef?, size: CFTypeRef?
-            AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role)
-            guard AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &position) == .success,
+            guard AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &role) == .success,
+                  (role as? String) == (kAXListRole as String),
+                  AXUIElementCopyAttributeValue(child, kAXPositionAttribute as CFString, &position) == .success,
                   AXUIElementCopyAttributeValue(child, kAXSizeAttribute as CFString, &size) == .success,
                   let p = position, let s = size,
                   CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { continue }
@@ -362,35 +390,37 @@ enum DockGeometry {
                   AXValueGetValue(s as! AXValue, .cgSize, &extent),
                   point.x.isFinite, point.y.isFinite, extent.width.isFinite, extent.height.isFinite,
                   extent.width > 0, extent.height > 0 else { continue }
-            let frame = CGRect(x: point.x, y: primaryH - point.y - extent.height, width: extent.width, height: extent.height)
-            let isList = (role as? String) == (kAXListRole as String)
-            if best == nil || (isList && !bestIsList) || (isList == bestIsList && frame.width * frame.height > best!.width * best!.height) {
-                best = frame; bestIsList = isList
-            }
+            return CGRect(x: point.x, y: primaryTop - point.y - extent.height, width: extent.width, height: extent.height)
         }
-        return best
+        return nil
     }
 
-    private static func compute(_ screen: NSScreen) -> (CGFloat, CGFloat, CGFloat)? {
-        let f = screen.frame, v = screen.visibleFrame
-        let dock = UserDefaults(suiteName: "com.apple.dock")
-        guard !(dock?.bool(forKey: "autohide") ?? false),
-              (dock?.string(forKey: "orientation") ?? "bottom") == "bottom" else { return nil }
-        if let ax = axFrame {
-            let sideInset = max(18, min(28, ax.height * 0.28))
-            guard f.contains(CGPoint(x: ax.midX, y: ax.midY)),
-                  ax.width > sideInset * 2 + 40 else { return nil }
-            return (ax.minX + sideInset, ax.maxX - sideInset, ax.maxY - topInset)
-        }
-        guard v.minY - f.minY > 20 else { return nil }
-        let ts = CGFloat(dock?.double(forKey: "tilesize") ?? 0)
-        let tile = ts > 0 ? ts : 48
+    static func measuredSpan(_ dock: CGRect, screen: CGRect, visible: CGRect) -> (CGFloat, CGFloat, CGFloat)? {
+        let reserved = visible.minY - screen.minY
+        guard reserved > 0, dock.width > dock.height,
+              dock.minX >= screen.minX - 2, dock.maxX <= screen.maxX + 2,
+              abs(dock.height - reserved) <= max(8, reserved * 0.25),
+              dock.maxY >= screen.minY - dock.height, dock.minY <= visible.minY else { return nil }
+        let left = max(dock.minX, screen.minX), right = min(dock.maxX, screen.maxX)
+        let inset = sideInset(width: right - left, height: dock.height)
+        let top = min(visible.minY, max(dock.maxY, screen.minY + dock.height))
+        return (left + inset, right - inset, top - topInset)
+    }
+
+    private static func sideInset(width: CGFloat, height: CGFloat) -> CGFloat {
+        min(width * 0.16, max(18, min(28, height * 0.28)))
+    }
+
+    private static func estimatedSpan(screen: CGRect, visible: CGRect, dock: UserDefaults?) -> (CGFloat, CGFloat, CGFloat) {
+        let reserved = visible.minY - screen.minY
+        let configuredTile = CGFloat(dock?.double(forKey: "tilesize") ?? 0)
+        let tile = min(configuredTile > 0 ? configuredTile : 48, reserved)
         let apps = (dock?.array(forKey: "persistent-apps") as? [[String: Any]]) ?? []
         var ids = Set<String>()
         for a in apps {
             guard let td = a["tile-data"] as? [String: Any] else { continue }
             if let b = td["bundle-identifier"] as? String { ids.insert(b.lowercased()) }
-            if let data = td["file-data"] as? [String: Any], let path = data["_CFURLString"] as? String,
+            else if let data = td["file-data"] as? [String: Any], let path = data["_CFURLString"] as? String,
                let url = URL(string: path), let b = Bundle(url: url)?.bundleIdentifier { ids.insert(b.lowercased()) }
         }
         var extra = Set<String>()
@@ -402,10 +432,9 @@ enum DockGeometry {
         let showRecents = dock?.object(forKey: "show-recents") as? Bool ?? true
         let icons = 1 + apps.count + extra.count + others + 1 + (showRecents ? 3 : 0)
         let seps = 1 + (showRecents ? 1 : 0)
-        var width = CGFloat(icons) * tile * 1.03 + CGFloat(seps) * tile * 0.28 + tile * 0.15
-        let sideInset = max(18, tile * 0.38)
-        width = max(60, min(width, f.width - 8) - sideInset * 2)
-        return (f.midX - width / 2, f.midX + width / 2, v.minY)
+        let width = min(CGFloat(icons) * tile * 1.03 + CGFloat(seps) * tile * 0.28 + tile * 0.15, screen.width - 8)
+        let halfSpan = width / 2 - sideInset(width: width, height: reserved)
+        return (screen.midX - halfSpan, screen.midX + halfSpan, visible.minY - topInset)
     }
 }
 
@@ -1656,7 +1685,7 @@ final class Engine {
 
     func desiredInterval() -> Double? {
         if paused { return nil }
-        if mouseIsDown || forceFast { return lowPower ? 1.0 / 30 : 1.0 / 60 }
+        if tracksPointerInteraction || forceFast { return lowPower ? 1.0 / 30 : 1.0 / 60 }
         if roll != nil || !plows.isEmpty || !spills.isEmpty || !waterDrops.isEmpty || props.contains(where: { !$0.grounded }) { return 1.0 / 30 }
         if (Settings.shared.campfireOn && !expose) || !meltDrops.isEmpty || !campfireSparks.isEmpty || !campfireSteams.isEmpty {
             return lowPower ? 1.0 / 20 : 1.0 / 30
@@ -1753,7 +1782,10 @@ final class Engine {
             self.scheduleSpaceRefresh()
         }
         let dnc = DistributedNotificationCenter.default()
-        dnc.addObserver(forName: Notification.Name("com.apple.dock.prefchanged"), object: nil, queue: .main) { _ in DockGeometry.invalidate() }
+        dnc.addObserver(forName: Notification.Name("com.apple.dock.prefchanged"), object: nil, queue: .main) { [weak self] _ in
+            DockGeometry.invalidate()
+            self?.scheduleWindowRefresh()
+        }
         dnc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(true) }
         dnc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.setPaused(false) }
         NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
@@ -1909,38 +1941,10 @@ final class Engine {
             let present = Set(list.lazy.map(\.id))
             minimizingWindows = minimizingWindows.filter { $0.value > now && present.contains($0.key) }
         }
-        for i in list.indices {
-            let w = list[i]
-            guard minimizingWindows[w.id] == nil else { continue }
+        for w in list where w.surface && minimizingWindows[w.id] == nil {
             let frame = w.frame
-            if let click = titlebarClick(for: w.id, at: now) {
-                let narrower = frame.width < click.frame.width
-                let shorter = frame.height < click.frame.height
-                let down = click.frame.maxY - frame.maxY
-                if !mouseIsDown &&
-                    ((frame.width < click.frame.width * 0.9 && frame.height < click.frame.height * 0.9) ||
-                     (down > 24 && (frame.width < click.frame.width - 10 || frame.height < click.frame.height - 10))) {
-                    minimizingWindows[w.id] = now + 1.2
-                    continue
-                }
-                if (narrower && shorter) || (down > 0 && (narrower || shorter)) {
-                    list[i] = w.moved(to: click.frame)
-                    continue
-                }
-            }
-            let key = UInt64(w.id)
-            if !mouseIsDown, let stable = preMinimizeSnapshots[w.id],
-               frame.maxY < stable.frame.maxY, frame.width < stable.frame.width, frame.height < stable.frame.height {
-                if frame.width < stable.frame.width * 0.75 && frame.height < stable.frame.height * 0.75 &&
-                    frame.maxY < stable.frame.maxY - 20 {
-                    minimizingWindows[w.id] = now + 1.2
-                    continue
-                }
-                if let previous = surfaces[key],
-                   previous.minX != frame.minX || previous.width != frame.width || previous.top != frame.maxY { continue }
-            }
-            if w.surface, preMinimizeSnapshots[w.id]?.frame != frame || preMinimizeSnapshots[w.id]?.surface.z != w.z {
-                let surface = Surface(key: key, minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
+            if preMinimizeSnapshots[w.id]?.frame != frame || preMinimizeSnapshots[w.id]?.surface.z != w.z {
+                let surface = Surface(key: UInt64(w.id), minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
                 preMinimizeSnapshots[w.id] = (frame, surface)
             }
         }
@@ -2139,10 +2143,8 @@ final class Engine {
     }
 
     func refreshDragged() {
-        guard let d = downWin, let f = windowSource.frame(of: d.id) else { refreshGeometry(); return }
+        guard let d = downWin, let f = windowSource.frame(of: d.id) else { return }
         guard let i = wins.firstIndex(where: { $0.id == d.id }), wins[i].frame != f else { return }
-        if let click = downTitlebarClick, click.id == d.id,
-           f.width < click.frame.width || f.height < click.frame.height { return }
         var list = wins
         list[i] = list[i].moved(to: f)
         applyWins(list)
@@ -2290,7 +2292,7 @@ final class Engine {
                 reconcileDrag(with: frame)
                 if drag == nil { refreshGeometry() }
             }
-        } else if mouseIsDown || forceFast {
+        } else if tracksPointerInteraction || forceFast {
             if tickCount % 8 == 0 { refreshGeometry() } else { refreshDragged() }
         } else if Settings.shared.campfireOn && now - lastGeometryPoll >= 0.25 {
             refreshGeometry()
@@ -4228,6 +4230,10 @@ final class Engine {
     var downPoint: CGPoint?
     var downTime: CFTimeInterval = 0
     var downWin: Win?
+    private var pointerDragged = false
+    private var tracksPointerInteraction: Bool {
+        mouseIsDown && (carry != nil || roll != nil || (pointerDragged && downWin != nil))
+    }
     weak var downSnowman: Prop?
     var downIcicle: (key: UInt64, index: Int)?
 
@@ -4251,6 +4257,7 @@ final class Engine {
         downIcicle = nil
         downTitlebarClick = nil
         mouseIsDown = true
+        pointerDragged = false
         refreshGeometry()
         if expose || isFullscreen(at: p) { downPoint = nil; downWin = nil; drag = nil; rollCancel(); return }
         downPoint = p
@@ -4285,6 +4292,10 @@ final class Engine {
     }
 
     func mouseDragged(to p: CGPoint) {
+        if mouseIsDown, !pointerDragged {
+            pointerDragged = true
+            if tracksPointerInteraction { updateRate() }
+        }
         if let downPoint, hypot(p.x - downPoint.x, p.y - downPoint.y) > 4 {
             downTitlebarClick = nil
         }
