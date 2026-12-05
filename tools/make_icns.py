@@ -9,7 +9,6 @@ from PIL import Image
 src = Image.open(sys.argv[1]).convert("RGBA")
 assert src.size == (1024, 1024), "1024x1024 PNG가 필요해요"
 out = sys.argv[2] if len(sys.argv) > 2 else "Resources/AppIcon.icns"
-# OSType -> 픽셀 크기 (ic11/12/13/14/10 = 16/32/128/256/512 @2x)
 TYPES = [("icp4", 16), ("ic11", 32), ("icp5", 32), ("ic12", 64), ("ic07", 128),
          ("ic13", 256), ("ic08", 256), ("ic14", 512), ("ic09", 512), ("ic10", 1024)]
 pngs = {}

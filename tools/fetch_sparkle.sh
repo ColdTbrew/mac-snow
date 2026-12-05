@@ -1,5 +1,4 @@
 #!/bin/bash
-# Sparkle 2 바이너리 릴리스를 내려받아 SHA-256을 검증하고 build/deps/sparkle에 캐시해요.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

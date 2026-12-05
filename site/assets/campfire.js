@@ -1,13 +1,3 @@
-/* MacSnow site: campfire-mode demo inside a fake desktop.
-   Drawn after the app's CampfireVisual: warm glow, two crossed logs, glowing coals,
-   three layered flames that lean against the motion, rising sparks; snow near the
-   fire melts into steam and water drops that run down onto the window below.
-   - Pointer over the demo = the fire follows it, sitting just above the arrow's tip so the
-     pointer stays visible. Otherwise it
-     drifts along the snow by itself.
-   - Shake it hard and the flame dies down; hold still and it flares back up.
-   - Animates only while on screen and the tab is visible, at ~30 fps.
-   - prefers-reduced-motion: one still frame. */
 (function () {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -24,7 +14,7 @@
       W = r.width; H = r.height;
       canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const k = W / 640;                                  // scale for small screens
+      const k = W / 640;
       const mk = (x, y, w, h, dark, title) => ({ x: x * W, y: y * H, w: w * W, h: h * H, dark, title, R: 9 * k,
         pile: new Float32Array(Math.ceil(w * W / 2)).fill(15 * k), wet: new Float32Array(Math.ceil(w * W / 2)) });
       wins = [mk(0.07, 0.30, 0.56, 0.42, false, 'Finder'), mk(0.40, 0.58, 0.50, 0.34, true, 'Music')];
@@ -32,10 +22,9 @@
       fire.x = wins[0].x + wins[0].w * 0.5; fire.y = wins[0].y - 10 * k; fire.k = k;
       flakes = Array.from({ length: Math.round(W * H / 5000) }, () => ({ x: rnd() * W, y: rnd() * H, r: 0.6 + rnd() * 1.6, v: 14 + rnd() * 22, ph: rnd() * 6 }));
     }
-    const S = () => 2.3 * fire.k;                          // campfire drawing scale
+    const S = () => 2.3 * fire.k;
 
-    // ---------- simulation ----------
-    function heatAt(win, i) {                              // 0..1 heat on pile column i of win
+    function heatAt(win, i) {
       const cx = win.x + i * 2, top = win.y - win.pile[i];
       const dx = cx - fire.x, dy = top - (fire.y + 6 * S());
       const R = 46 * S();
@@ -43,9 +32,8 @@
       return d < R ? (1 - d / R) * fire.flame : 0;
     }
     function step(dt, t) {
-      // fire position: pointer or autopilot along the Finder window's snow
       let tx, ty;
-      if (pointer) { tx = pointer.x; ty = pointer.y - 11 * S(); }   // coals end ~10*S below the fire's center
+      if (pointer) { tx = pointer.x; ty = pointer.y - 11 * S(); }
       else {
         auto += dt;
         const w = wins[0];
@@ -55,30 +43,26 @@
       const nvx = (tx - fire.x) / Math.max(dt, 1e-3);
       fire.vx += (nvx - fire.vx) * Math.min(1, dt * 10);
       fire.x = tx; fire.y = ty;
-      // shake: fast motion dims the flame, stillness relights it
       const speed = Math.abs(fire.vx);
       const target = speed > 1400 ? 0.12 : speed > 700 ? 0.55 : 1;
       fire.flame += (target - fire.flame) * Math.min(1, dt * (target < fire.flame ? 6 : 1.6));
       fire.phase += dt * 9;
 
-      // melt piles + spawn steam and drops
       for (const w of [...wins, null]) {
         if (!w) continue;
         for (let i = 0; i < w.pile.length; i++) {
           const h = heatAt(w, i);
           if (h <= 0 || w.pile[i] <= 0) continue;
           const m = Math.min(w.pile[i], h * 11 * fire.k * dt);
-          w.pile[i] -= m; w.wet[i] += m;                   // melt water collects at the edge
+          w.pile[i] -= m; w.wet[i] += m;
           if (rnd() < m * 0.25) steam.push({ x: w.x + i * 2, y: w.y - w.pile[i], a: 0.55, r: 4 + rnd() * 4 });
         }
-        // wet columns keep dripping for a while after the fire moves on
         for (let i = 0; i < w.wet.length; i += 3) {
           if (w.wet[i] <= 0.05) continue;
           if (rnd() < w.wet[i] * 0.9 * dt) { drops.push({ x: w.x + i * 2, y: w.y + 3, vy: 0, life: 0, hang: 0.15 + rnd() * 0.25 }); w.wet[i] -= 1.2; }
           w.wet[i] = Math.max(0, w.wet[i] - dt * 0.4);
         }
       }
-      // snow keeps falling, slowly refilling piles
       for (const f of flakes) {
         f.y += f.v * dt; f.x += Math.sin(t * 0.8 + f.ph) * 6 * dt;
         for (const w of wins) {
@@ -90,7 +74,6 @@
         }
         if (f.y > H) { f.y = -5; f.x = rnd() * W; }
       }
-      // drops: run down, land on the next window top, the Dock, or the bottom
       for (const d of drops) {
         d.life += dt; if (d.life < d.hang) continue; d.vy += 420 * dt; d.y += d.vy * dt;
         for (const w of [wins[1], wins.dock]) {
@@ -99,7 +82,6 @@
         if (d.y > H) d.dead = true;
       }
       drops = drops.filter((d) => !d.dead).slice(-160);
-      // sparks
       if (rnd() < 12 * dt * fire.flame * 3) sparks.push({ x: fire.x + (rnd() - 0.5) * 8 * S(), y: fire.y - 4 * S(), vx: (rnd() - 0.5) * 30 - fire.vx * 0.02, vy: -(50 + rnd() * 60), a: 1 });
       for (const s of sparks) { s.x += s.vx * dt; s.y += s.vy * dt; s.vy *= 0.985; s.a -= dt * 0.9; }
       sparks = sparks.filter((s) => s.a > 0).slice(-25);
@@ -109,7 +91,6 @@
     const splashes = [];
     function splash(x, y) { splashes.push({ x, y, a: 0.9 }); if (splashes.length > 30) splashes.shift(); }
 
-    // ---------- drawing ----------
     function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
     function drawWindow(w) {
       ctx.save(); ctx.shadowColor = 'rgba(0,0,20,.45)'; ctx.shadowBlur = 18 * fire.k; ctx.shadowOffsetY = 6 * fire.k;
@@ -146,12 +127,10 @@
     }
     function drawFire(t) {
       const s = S(), x = fire.x, y = fire.y, f = fire.flame;
-      // glow halo
       const g = ctx.createRadialGradient(x, y - 4 * s, 0, x, y - 4 * s, 41 * s);
       g.addColorStop(0, `rgba(255,199,61,${0.6 * (0.35 + 0.65 * f)})`); g.addColorStop(0.34, `rgba(255,117,20,${0.32 * (0.35 + 0.65 * f)})`);
       g.addColorStop(0.7, 'rgba(245,64,8,.09)'); g.addColorStop(1, 'rgba(242,51,0,0)');
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y - 4 * s, 41 * s, 0, 7); ctx.fill();
-      // logs (crossed)
       const log = (ang, fill, cutRight) => {
         ctx.save(); ctx.translate(x, y + 6.5 * s); ctx.rotate(ang);
         const len = 25 * s, th = 4.8 * s;
@@ -160,12 +139,10 @@
         ctx.restore();
       };
       log(-0.36, '#4d2914', false); log(0.36, '#703d1c', true);
-      // coals
       ctx.fillStyle = 'rgba(235,71,10,.95)';
       for (const [cx, cy, rx, ry] of [[-4.8, 7.8, 2.3, 1.4], [0, 8.5, 2.8, 1.6], [4.6, 7.7, 2.2, 1.4], [-2, 5.8, 2.1, 1.3], [2.5, 6, 2, 1.3]]) { ctx.beginPath(); ctx.ellipse(x + cx * s, y + cy * s, rx * s, ry * s, 0, 0, 7); ctx.fill(); }
       ctx.fillStyle = 'rgba(255,189,41,.96)';
       for (const [cx, cy, rx, ry] of [[-3.6, 7.4, 1.3, 0.8], [0.2, 8, 1.8, 1], [3.4, 7.4, 1.2, 0.8], [0, 5.8, 1.6, 0.9]]) { ctx.beginPath(); ctx.ellipse(x + cx * s, y + cy * s, rx * s, ry * s, 0, 0, 7); ctx.fill(); }
-      // three flames, leaning against the motion
       const lean = Math.max(-9, Math.min(9, -fire.vx * 0.012)) * s;
       const fl = (a) => 0.88 + 0.12 * Math.sin(fire.phase * a);
       const hf = 0.25 + 0.75 * f;
@@ -178,18 +155,15 @@
       ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#fbf3dc'; ctx.beginPath(); ctx.arc(W * 0.86, H * 0.16, 16 * fire.k, 0, 7); ctx.fill();
       ctx.fillStyle = '#4a5a9e'; ctx.beginPath(); ctx.moveTo(0, H * 0.78); ctx.quadraticCurveTo(W * 0.3, H * 0.6, W * 0.62, H * 0.8); ctx.lineTo(W, H * 0.7); ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.fill();
-      // warm light on the scene around the fire
       const warm = ctx.createRadialGradient(fire.x, fire.y, 0, fire.x, fire.y, 180 * fire.k);
       warm.addColorStop(0, `rgba(255,140,40,${0.22 * fire.flame})`); warm.addColorStop(1, 'rgba(255,140,40,0)');
       ctx.fillStyle = 'rgba(255,255,255,.85)';
       for (const f of flakes) { ctx.globalAlpha = 0.4 + f.r / 3; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 7); ctx.fill(); }
       ctx.globalAlpha = 1;
       drawWindow(wins[0]); drawPile(wins[0]); drawWindow(wins[1]); drawPile(wins[1]);
-      // dock
       const d = wins.dock; rr(d.x, d.y, d.w, d.h + 10, 12 * fire.k); ctx.fillStyle = 'rgba(255,255,255,.28)'; ctx.fill();
       ['#4f8ff7', '#f2545b', '#febc2e', '#33c26b', '#9b6cf0', '#fb8a3c'].forEach((c, i) => { rr(d.x + 10 * fire.k + i * (d.w - 20 * fire.k) / 6, d.y + 5 * fire.k, (d.w - 20 * fire.k) / 6 - 6 * fire.k, d.h, 6 * fire.k); ctx.fillStyle = c; ctx.fill(); });
       ctx.fillStyle = warm; ctx.fillRect(0, 0, W, H);
-      // steam, drops, splashes
       for (const s of steam) { const g = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, s.r); g.addColorStop(0, `rgba(255,255,255,${s.a * 0.5})`); g.addColorStop(1, 'rgba(255,255,255,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(s.x, s.y, s.r, 0, 7); ctx.fill(); }
       for (const dr of drops) {
         const r = 2.1 * fire.k;
@@ -203,13 +177,13 @@
 
     function frame(now) {
       raf = requestAnimationFrame(frame);
-      if (now - lastDraw < 32) return;                    // ~30 fps is plenty for a fire
+      if (now - lastDraw < 32) return;
       const dt = Math.min(0.05, (now - (last || now)) / 1000); last = now; lastDraw = now;
       step(dt, now / 1000); render(now / 1000);
     }
     function start() { if (!raf && visible && !document.hidden && !reduce) { last = 0; raf = requestAnimationFrame(frame); } }
     function stop() { cancelAnimationFrame(raf); raf = 0; }
-    function still() {                                    // reduced motion / first paint
+    function still() {
       auto = 1.2; for (let i = 0; i < 90; i++) step(1 / 30, i / 30);
       render(3);
     }

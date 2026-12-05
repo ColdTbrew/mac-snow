@@ -234,7 +234,7 @@ final class MenuModel: ObservableObject {
     func setDockSnowmenRandomSize(_ on: Bool) {
         dockSnowmenRandomSize = on
         guard engine != nil else { return }
-        Settings.shared.dockSnowmenRandomSize = on    // read at the next spawn
+        Settings.shared.dockSnowmenRandomSize = on
     }
 
     func setAutoPlow(_ on: Bool) {

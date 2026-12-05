@@ -1,4 +1,3 @@
-// MacSnow — menu bar snow that lands and piles up on window tops and the Dock.
 import AppKit
 import SwiftUI
 import QuartzCore
@@ -8,18 +7,14 @@ import ServiceManagement
 import Sparkle
 import Darwin
 
-/// Size scale so things read like the reel on large displays (1.0 on a ~900pt-tall screen).
 var S: CGFloat = {
     let h = NSScreen.screens.first?.frame.height ?? 900
     return max(1, min(1.8, h / 900))
 }()
 
-// MARK: - Settings
-
 enum Intensity: Int, CaseIterable {
     case light = 0, normal, heavy, blizzard
     var title: String { ["가랑눈 (Flurries)", "보통 (Normal)", "많이 (Heavy)", "폭설 (Blizzard)"][rawValue] }
-    /// flakes per second per 100pt of screen width
     var flakeRate: CGFloat { [0.5, 1.4, 2.8, 5.0][rawValue] }
 }
 
@@ -45,7 +40,6 @@ final class Settings {
     init() { d.register(defaults: ["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": true, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "dockSnowmenOn": false, "dockSnowmenRandomSize": true, "batteryMode": 0, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue]) }
     var windOn: Bool { get { d.bool(forKey: "windOn") } set { d.set(newValue, forKey: "windOn") } }
     var windStrength: Int { get { max(0, min(2, d.integer(forKey: "windStrength"))) } set { d.set(newValue, forKey: "windStrength") } }
-    /// shaking a window by its title bar knocks its snow (and snowmen) off
     var shakeOn: Bool { get { d.bool(forKey: "shakeOn") } set { d.set(newValue, forKey: "shakeOn") } }
     var shakeStrength: ShakeStrength {
         get { ShakeStrength(rawValue: d.integer(forKey: "shakeStrength")) ?? .normal }
@@ -60,14 +54,10 @@ final class Settings {
     }
     var snowOn: Bool { get { d.bool(forKey: "snowOn") } set { d.set(newValue, forKey: "snowOn") } }
     var snowmenOn: Bool { get { d.bool(forKey: "snowmenOn") } set { d.set(newValue, forKey: "snowmenOn") } }
-    /// a few snowmen pop up now and then on the Dock's snow
     var dockSnowmenOn: Bool { get { d.bool(forKey: "dockSnowmenOn") } set { d.set(newValue, forKey: "dockSnowmenOn") } }
-    /// Dock snowmen: random size (0.7–0.95×) or always 0.85×
     var dockSnowmenRandomSize: Bool { get { d.bool(forKey: "dockSnowmenRandomSize") } set { d.set(newValue, forKey: "dockSnowmenRandomSize") } }
     var autoPlow: Bool { get { d.bool(forKey: "autoPlow") } set { d.set(newValue, forKey: "autoPlow") } }
-    /// false (default): falling flakes are drawn behind app windows, on the desktop only
     var flakesOnTop: Bool { get { d.bool(forKey: "flakesOnTop") } set { d.set(newValue, forKey: "flakesOnTop") } }
-    /// hide overlays on displays running a fullscreen video / app
     var hideInFullscreen: Bool { get { d.bool(forKey: "hideInFullscreen") } set { d.set(newValue, forKey: "hideInFullscreen") } }
     var intensity: Intensity {
         get { Intensity(rawValue: d.integer(forKey: "intensity")) ?? .normal }
@@ -75,41 +65,51 @@ final class Settings {
     }
 }
 
-// MARK: - Window list
-
 struct Win {
     let id: CGWindowID
-    let frame: CGRect      // AppKit global coordinates (y up)
-    let z: Int             // 0 = frontmost
-    let surface: Bool      // normal window (layer 0): snow lands on it; floating ones only hide snow
+    let frame: CGRect
+    let z: Int
+    let surface: Bool
+    let pid: pid_t
+
+    init(id: CGWindowID, frame: CGRect, z: Int, surface: Bool, pid: pid_t = 0) {
+        self.id = id; self.frame = frame; self.z = z; self.surface = surface; self.pid = pid
+    }
 }
 
-/// Where window rectangles come from: the real window server, or a scripted fake (showcase).
 protocol WindowProvider {
-    func fetch() -> [Win]                 // front-to-back
+    func fetch() -> [Win]
     func frame(of id: CGWindowID) -> CGRect?
     func exists(_ id: CGWindowID) -> Bool
-    /// Mission Control (or Launchpad) is showing, as of the last fetch: window frames are scaled thumbnails
     var exposeActive: Bool { get }
-    /// Frames of external popup / context menu windows.
     var popupFrames: [CGRect] { get }
 }
 extension WindowProvider {
-    /// The window still exists (maybe on another Space, minimized or hidden), i.e. it wasn't closed.
     func exists(_ id: CGWindowID) -> Bool { frame(of: id) != nil }
     var exposeActive: Bool { false }
     var popupFrames: [CGRect] { [] }
 }
 
 struct SystemWindows: WindowProvider {
+    private static var allIDsCache: (ids: Set<CGWindowID>, at: CFTimeInterval) = ([], -.infinity)
+
+    static func invalidateExistenceCache() { allIDsCache.at = -.infinity }
+
     func fetch() -> [Win] { WindowList.fetch() }
     var exposeActive: Bool { WindowList.exposeActive }
     var popupFrames: [CGRect] { WindowList.popupFrames }
-    /// Minimized windows and windows on other Spaces only show up in the full list (not in a
-    /// single-window query), so look there. Called rarely (missing windows, ≤ every 2 s each).
     func exists(_ id: CGWindowID) -> Bool {
-        let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
-        return all.contains { ($0[kCGWindowNumber as String] as? CGWindowID) == id }
+        let now = CACurrentMediaTime()
+        if now - SystemWindows.allIDsCache.at >= 2 {
+            let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
+            var ids = Set<CGWindowID>()
+            ids.reserveCapacity(all.count)
+            for info in all {
+                if let wid = info[kCGWindowNumber as String] as? CGWindowID { ids.insert(wid) }
+            }
+            SystemWindows.allIDsCache = (ids, now)
+        }
+        return SystemWindows.allIDsCache.ids.contains(id)
     }
     func frame(of id: CGWindowID) -> CGRect? {
         guard let raw = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
@@ -120,12 +120,10 @@ struct SystemWindows: WindowProvider {
     }
 }
 
-/// Debug (lag test): the real list, except windows whose frame a simulated drag reported.
-/// Lets the drag-lag test run even when the window server's list is unreliable (e.g. screen locked).
 final class SimOverride: WindowProvider {
     var frames: [CGWindowID: CGRect] = [:]
     func fetch() -> [Win] {
-        WindowList.fetch().map { w in frames[w.id].map { Win(id: w.id, frame: $0, z: w.z, surface: w.surface) } ?? w }
+        WindowList.fetch().map { w in frames[w.id].map { Win(id: w.id, frame: $0, z: w.z, surface: w.surface, pid: w.pid) } ?? w }
     }
     func frame(of id: CGWindowID) -> CGRect? { frames[id] ?? SystemWindows().frame(of: id) }
     func exists(_ id: CGWindowID) -> Bool { frames[id] != nil || SystemWindows().exists(id) }
@@ -134,8 +132,6 @@ final class SimOverride: WindowProvider {
 }
 
 enum WindowList {
-    /// Mission Control puts a full-screen shield window (WindowManager, layer 19 on macOS 14+; the Dock
-    /// on older systems) over the desktop. Owner names and layers need no screen-recording permission.
     static var exposeActive = false
     static var popupFrames: [CGRect] = []
     static let exposeLayers = 18...19
@@ -147,7 +143,8 @@ enum WindowList {
         let popupLayer = Int(CGWindowLevelForKey(.popUpMenuWindow))
         var out: [Win] = []
         var popups: [CGRect] = []
-        let screenArea = screens.map { $0.frame.width * $0.frame.height }.max() ?? 1
+        var screenArea: CGFloat = 1
+        for sc in screens { screenArea = max(screenArea, sc.frame.width * sc.frame.height) }
         var expose = false
         defer {
             exposeActive = expose
@@ -158,10 +155,10 @@ enum WindowList {
             let owner = info[kCGWindowOwnerName as String] as? String
             if owner == "WindowManager" || (owner == "Dock" && layer != popupLayer) {
                 if exposeLayers.contains(layer) { expose = true }
-                continue                      // Mission Control / Stage Manager chrome, never a surface
+                continue
             }
             guard layer >= 0, layer <= 1000,
-                  (info[kCGWindowOwnerPID as String] as? Int32) != me,
+                  let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != me,
                   let b = info[kCGWindowBounds as String] as? [String: CGFloat],
                   let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
             let alpha = info[kCGWindowAlpha as String] as? CGFloat ?? 1
@@ -175,15 +172,13 @@ enum WindowList {
             guard w >= 80, h >= 50 else { continue }
             let rect = CGRect(x: x, y: primaryH - y - h, width: w, height: h)
             guard layer < 20 else { continue }
-            if layer > 0 && w * h > screenArea * 0.8 { continue }   // full-screen helper overlays
-            out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0))
+            if layer > 0 && w * h > screenArea * 0.8 { continue }
+            out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0, pid: pid))
         }
         return out
     }
 }
 
-/// The WindowServer owns the active Space type. AppKit doesn't expose the type of
-/// another app's Space, so load SkyLight at runtime and tolerate missing symbols or data.
 private enum DisplaySpaces {
     private typealias Connection = @convention(c) () -> Int32
     private typealias CopySpaces = @convention(c) (Int32) -> Unmanaged<CFArray>?
@@ -208,9 +203,8 @@ private enum DisplaySpaces {
             guard let identifier = entry["Display Identifier"] as? String,
                   let active = entry["Current Space"] as? [String: Any],
                   let type = active["type"] as? Int else { continue }
-            states[identifier.uppercased()] = type == 4 // native full-screen Space, including Split View
+            states[identifier.uppercased()] = type == 4
         }
-        // With a single shared Space, WindowServer uses "Main" instead of a display UUID.
         if spaces.count == 1, let shared = states["MAIN"] {
             return Dictionary(displays.map { ($0, shared) }, uniquingKeysWith: { first, _ in first })
         }
@@ -227,18 +221,93 @@ private enum DisplaySpaces {
     }
 }
 
-// MARK: - Dock geometry (Accessibility frame, with a preferences-based fallback)
+private final class AXWindowWatcher {
+    private typealias GetWindowFn = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let getWindow: GetWindowFn? = {
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(sym, to: GetWindowFn.self)
+    }()
+
+    private(set) var pid: pid_t = 0
+    private var observer: AXObserver?
+    private var appElement: AXUIElement?
+    private let onEvent: (CGWindowID?, CGRect?, Bool) -> Void
+
+    init(onEvent: @escaping (CGWindowID?, CGRect?, Bool) -> Void) {
+        self.onEvent = onEvent
+    }
+
+    deinit { detach() }
+
+    func attach(pid newPid: pid_t) {
+        guard AXIsProcessTrusted(), newPid > 0, newPid != ProcessInfo.processInfo.processIdentifier else {
+            detach()
+            return
+        }
+        if pid == newPid, observer != nil { return }
+        detach()
+        var obs: AXObserver?
+        let callback: AXObserverCallback = { _, element, notification, refcon in
+            guard let refcon else { return }
+            let watcher = Unmanaged<AXWindowWatcher>.fromOpaque(refcon).takeUnretainedValue()
+            let mini = (notification as String) == (kAXWindowMiniaturizedNotification as String)
+            watcher.handle(element: element, miniaturized: mini)
+        }
+        guard AXObserverCreate(newPid, callback, &obs) == .success, let obs else { return }
+        let app = AXUIElementCreateApplication(newPid)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let e1 = AXObserverAddNotification(obs, app, kAXWindowMiniaturizedNotification as CFString, refcon)
+        let e2 = AXObserverAddNotification(obs, app, kAXWindowDeminiaturizedNotification as CFString, refcon)
+        guard e1 == .success || e1 == .notificationAlreadyRegistered || e2 == .success || e2 == .notificationAlreadyRegistered else { return }
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
+        pid = newPid
+        observer = obs
+        appElement = app
+    }
+
+    func detach() {
+        if let obs = observer {
+            if let app = appElement {
+                AXObserverRemoveNotification(obs, app, kAXWindowMiniaturizedNotification as CFString)
+                AXObserverRemoveNotification(obs, app, kAXWindowDeminiaturizedNotification as CFString)
+            }
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
+        }
+        observer = nil
+        appElement = nil
+        pid = 0
+    }
+
+    private func handle(element: AXUIElement, miniaturized: Bool) {
+        var wid: CGWindowID = 0
+        if let fn = AXWindowWatcher.getWindow, fn(element, &wid) == .success, wid != 0 {
+            onEvent(wid, nil, miniaturized)
+            return
+        }
+        onEvent(nil, axFrame(of: element), miniaturized)
+    }
+
+    private func axFrame(of element: AXUIElement) -> CGRect? {
+        var posVal: CFTypeRef?, sizeVal: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posVal) == .success,
+              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeVal) == .success,
+              let p = posVal, let s = sizeVal,
+              CFGetTypeID(p) == AXValueGetTypeID(), CFGetTypeID(s) == AXValueGetTypeID() else { return nil }
+        var pt = CGPoint.zero, sz = CGSize.zero
+        guard AXValueGetValue(p as! AXValue, .cgPoint, &pt),
+              AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+        let primaryH = NSScreen.screens.first?.frame.height ?? 0
+        return CGRect(x: pt.x, y: primaryH - pt.y - sz.height, width: sz.width, height: sz.height)
+    }
+}
 
 enum DockGeometry {
-    /// AX includes a little padding above the visible background.
-    /// Measured y=1346, h=84 on a 1440pt screen -> AppKit maxY=94, snow top=90.
     static let topInset: CGFloat = 4
     private static var cache: [ObjectIdentifier: ((CGFloat, CGFloat, CGFloat)?, CFTimeInterval)] = [:]
     private static var axFrame: CGRect?
     static var debugAXFrame: CGRect? { axFrame }
     private static var lastAXCheck: CFTimeInterval = -.infinity
     static func invalidate() { cache.removeAll(); lastAXCheck = -.infinity }
-    /// (minX, maxX, topY) in global coords for a screen whose Dock sits at the bottom.
     static func span(for screen: NSScreen) -> (CGFloat, CGFloat, CGFloat)? {
         let now = CACurrentMediaTime()
         if now - lastAXCheck >= 2 {
@@ -293,7 +362,7 @@ enum DockGeometry {
                   ax.width > sideInset * 2 + 40 else { return nil }
             return (ax.minX + sideInset, ax.maxX - sideInset, ax.maxY - topInset)
         }
-        guard v.minY - f.minY > 20 else { return nil }          // hidden or on the side
+        guard v.minY - f.minY > 20 else { return nil }
         let ts = CGFloat(dock?.double(forKey: "tilesize") ?? 0)
         let tile = ts > 0 ? ts : 48
         let apps = (dock?.array(forKey: "persistent-apps") as? [[String: Any]]) ?? []
@@ -301,7 +370,6 @@ enum DockGeometry {
         for a in apps {
             guard let td = a["tile-data"] as? [String: Any] else { continue }
             if let b = td["bundle-identifier"] as? String { ids.insert(b.lowercased()) }
-            // Some persistent tiles only have a file URL, with no bundle identifier.
             if let data = td["file-data"] as? [String: Any], let path = data["_CFURLString"] as? String,
                let url = URL(string: path), let b = Bundle(url: url)?.bundleIdentifier { ids.insert(b.lowercased()) }
         }
@@ -314,16 +382,12 @@ enum DockGeometry {
         let showRecents = dock?.object(forKey: "show-recents") as? Bool ?? true
         let icons = 1 + apps.count + extra.count + others + 1 + (showRecents ? 3 : 0)
         let seps = 1 + (showRecents ? 1 : 0)
-        // Each icon slot is slightly wider than tilesize; inset both ends so fallback snow
-        // stays strictly narrower than the Dock's rounded pill even without AX permission.
         var width = CGFloat(icons) * tile * 1.03 + CGFloat(seps) * tile * 0.28 + tile * 0.15
         let sideInset = max(18, tile * 0.38)
         width = max(60, min(width, f.width - 8) - sideInset * 2)
-        return (f.midX - width / 2, f.midX + width / 2, v.minY)     // AX: list maxY - topInset == visibleFrame.minY
+        return (f.midX - width / 2, f.midX + width / 2, v.minY)
     }
 }
-
-// MARK: - Snow pile height map
 
 struct Icicle {
     let x: CGFloat
@@ -346,20 +410,15 @@ final class Pile {
     var icicleLayoutWidth: CGFloat?
     var icicleDirty = true
     private let ph1 = CGFloat.random(in: 0...6.28), ph2 = CGFloat.random(in: 0...6.28)
-    /// soft rounded lumps rather than a flat slab
     private func cap(_ i: Int) -> CGFloat {
         let x = CGFloat(i)
         return Pile.maxH * (0.8 + 0.1 * sin(x * 0.17 + ph1) + 0.07 * sin(x * 0.47 + ph2) + CGFloat.random(in: -0.02...0.03))
     }
 
-    /// Re-bin by global x, splitting partial samples so even sub-step resizes conserve area.
-    /// A plain window move keeps local snow; Dock moves and window width changes keep global x.
     func resize(from old: Surface?, to surf: Surface) -> [(x: CGFloat, y: CGFloat, area: CGFloat)] {
         let n = max(2, Int(surf.width / Pile.step) + 1)
         guard let old else {
-            // a window coming back (other Space, un-minimized) at another width: stretch, don't truncate
             if heights.count >= 2 && heights.count != n { rescale(to: surf.width); return [] }
-            // new surface, or one coming back after a brief absence from the window list: keep what's there
             if heights.count > n { heights.removeLast(heights.count - n); caps.removeLast(caps.count - n) }
             while heights.count < n { heights.append(0); caps.append(cap(heights.count - 1)) }
             dirty = true
@@ -397,7 +456,6 @@ final class Pile {
         heights = next; caps = limits; dirty = true
         return removed
     }
-    /// add `area` pt² of snow around local x
     func deposit(at x: CGFloat, area: CGFloat) {
         let c = Int(x / Pile.step)
         let amount = area / (4.99 * Pile.step)
@@ -409,7 +467,6 @@ final class Pile {
         dirty = true
     }
     func fill() { for i in heights.indices { heights[i] = caps[i] * CGFloat.random(in: 0.92...1) }; dirty = true }
-    /// Stretch/squeeze the profile to a new width without losing snow (scaled or programmatic resizes).
     func rescale(to width: CGFloat) {
         let n = max(2, Int(width / Pile.step) + 1), m = heights.count
         guard m > 1, n != m else { return }
@@ -440,7 +497,6 @@ final class Pile {
         return heights[i]
     }
     func index(_ x: CGFloat) -> Int { Int(x / Pile.step) }
-    /// remove a fraction of the snow between two local x's; returns removed area (pt²)
     func take(from x0: CGFloat, to x1: CGFloat, fraction: CGFloat) -> CGFloat {
         let a = max(0, index(min(x0, x1))), b = min(heights.count - 1, index(max(x0, x1)))
         guard a <= b else { return 0 }
@@ -455,11 +511,9 @@ final class Pile {
 struct Surface: Equatable {
     let key: UInt64
     let minX: CGFloat, maxX: CGFloat, top: CGFloat
-    let z: Int           // window z, or -1 for the Dock (above all windows)
+    let z: Int
     var width: CGFloat { maxX - minX }
 }
-
-// MARK: - Drawing helpers
 
 func circle(_ c: CGPoint, _ r: CGFloat) -> CGPath { CGPath(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r), transform: nil) }
 
@@ -511,7 +565,6 @@ struct SnowmanStyle: Codable, Equatable {
     }
 }
 
-/// Snowman with randomized winter hat and scarf, drawn at unit scale (base radius 9). Anchor = bottom centre.
 func makeSnowmanLayer(style: SnowmanStyle = .random()) -> CALayer {
     let root = CALayer()
     root.bounds = CGRect(x: 0, y: 0, width: 40, height: 52)
@@ -608,7 +661,6 @@ func makeSnowballsLayer() -> CALayer {
     return root
 }
 
-/// One snowball drawn at radius 20 (scale it), anchor = centre; speckles make rolling visible.
 func makeBallLayer() -> CALayer {
     let root = CALayer()
     root.bounds = CGRect(x: 0, y: 0, width: 40, height: 40)
@@ -625,7 +677,6 @@ func makeBallLayer() -> CALayer {
     return root
 }
 
-/// Pixel-art snowplow facing right. Anchor = bottom centre. Returns (layer, blade height).
 func makePlowLayer(px: CGFloat) -> (CALayer, CGFloat) {
     let art = [
         "................................",
@@ -679,7 +730,6 @@ func makePlowLayer(px: CGFloat) -> (CALayer, CGFloat) {
     root.contents = img.cgImage(forProposedRect: nil, context: nil, hints: nil)
     root.magnificationFilter = .nearest
     root.contentsGravity = .resize
-    // flashing orange beacon on the cab roof (rows 1-2, cols 14-16)
     let light = CALayer()
     light.frame = CGRect(x: 14 * px, y: h - 3 * px, width: 3 * px, height: 2 * px)
     light.backgroundColor = NSColor(calibratedRed: 1, green: 0.45, blue: 0.0, alpha: 1).cgColor
@@ -694,7 +744,6 @@ func makePlowLayer(px: CGFloat) -> (CALayer, CGFloat) {
 }
 
 enum CampfireAssets {
-    /// Soft warm radial amber/orange glow halo behind the campfire.
     static let glowImage: CGImage? = {
         let size = 128
         guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
@@ -714,7 +763,6 @@ enum CampfireAssets {
         return ctx.makeImage()
     }()
 
-    /// Glistening translucent sky-blue teardrop for melted snow flowing down.
     static let dropImage: CGImage? = {
         let w = 32, h = 48
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -752,7 +800,6 @@ enum CampfireAssets {
         return ctx.makeImage()
     }()
 
-    /// Bright sky-blue round water splash droplet.
     static let splashImage: CGImage? = {
         let size = 24
         guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
@@ -777,7 +824,6 @@ enum CampfireAssets {
         return ctx.makeImage()
     }()
 
-    /// Soft radial translucent white steam puff.
     static let steamImage: CGImage? = {
         let size = 48
         guard let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
@@ -796,8 +842,6 @@ enum CampfireAssets {
     }()
 }
 
-/// Click-through animated campfire attached to the cursor: warm glow halo, crossed logs,
-/// glowing ember coals, and 3 layered flickering flames that lean opposite cursor velocity.
 final class CampfireVisual {
     let root = CALayer()
     let glow = CALayer()
@@ -965,23 +1009,18 @@ final class CampfireVisual {
     }
 }
 
-// MARK: - Overlay per screen
-
 final class Overlay {
-    let frame: CGRect          // global coordinates of the screen this overlay covers
+    let frame: CGRect
     let screen: NSScreen?
-    let window: NSWindow?          // in front: piles, snowmen, plow (sit on window tops / the Dock)
-    let backWindow: NSWindow?      // desktop level: falling flakes, behind every app window
+    let window: NSWindow?
+    let backWindow: NSWindow?
     let root: CALayer
     let backRoot: CALayer
     let piles = CALayer()
     let actors = CALayer()
     let flakeRoot = CALayer()
-    /// Everything we draw sits in these clips, which stop at the menu bar's bottom edge: the menu bar
-    /// is translucent, so snow on a window just under it (or a falling flake) would show through it.
     let clip = CALayer(), backClip = CALayer()
 
-    /// Offscreen overlay for the showcase renderer: same layers, no window.
     init(virtualFrame: CGRect) {
         frame = virtualFrame; screen = nil; window = nil; backWindow = nil
         root = CALayer(); backRoot = CALayer()
@@ -995,7 +1034,7 @@ final class Overlay {
         w.isOpaque = false
         w.backgroundColor = .clear
         w.hasShadow = false
-        w.ignoresMouseEvents = true                  // click-through: every click reaches what's below
+        w.ignoresMouseEvents = true
         w.level = NSWindow.Level(rawValue: level)
         w.collectionBehavior = behavior
         w.isReleasedWhenClosed = false
@@ -1010,12 +1049,7 @@ final class Overlay {
         self.screen = screen
         frame = screen.frame
         let hideFS = Settings.shared.hideInFullscreen
-        // above Dock, below menu bar & menus
-        // .transient: the window server hides it during Mission Control, in step with the animation
-        // (windows there are scaled thumbnails, so snow on their old frames would float in mid-air)
         var frontBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
-        // above the wallpaper and desktop icons, below every normal window
-        // falling flakes over the wallpaper stay, Mission Control included
         var backBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         if !hideFS {
             frontBehavior.insert(.fullScreenAuxiliary)
@@ -1025,7 +1059,6 @@ final class Overlay {
                                             behavior: frontBehavior)
         (backWindow, backRoot) = Overlay.makeWindow(screen, level: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1,
                                                     behavior: backBehavior)
-        // visibleFrame also leaves out the Dock, but only its top edge (the menu bar) matters here
         setUpClips(height: min(screen.frame.height, screen.visibleFrame.maxY - screen.frame.minY))
         setFlakesOnTop(Settings.shared.flakesOnTop)
         window?.orderFrontRegardless()
@@ -1045,7 +1078,7 @@ final class Overlay {
     private func setUpClips(height: CGFloat) {
         let full = root.bounds
         for (c, r) in [(clip, root), (backClip, backRoot)] {
-            c.frame = CGRect(x: 0, y: 0, width: full.width, height: max(0, height))   // layers are y-up: clip the top
+            c.frame = CGRect(x: 0, y: 0, width: full.width, height: max(0, height))
             c.masksToBounds = true
             r.addSublayer(c)
         }
@@ -1053,7 +1086,6 @@ final class Overlay {
         flakeRoot.frame = full
     }
 
-    /// Falling flakes in front of everything (old behaviour) or behind app windows (default).
     func setFlakesOnTop(_ top: Bool) {
         let parent = top ? clip : backClip
         if flakeRoot.superlayer !== parent { flakeRoot.removeFromSuperlayer(); parent.insertSublayer(flakeRoot, at: top ? 2 : 0) }
@@ -1067,7 +1099,6 @@ final class Overlay {
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - frame.minX, y: p.y - frame.minY) }
 }
 
-/// Layers for one surface's snow: a blue-grey underside + white top, clipped by a mask.
 final class PileView {
     let container = CALayer()
     let under = CAShapeLayer()
@@ -1093,21 +1124,17 @@ final class PileView {
     }
 }
 
-// MARK: - Actors
-
-/// A falling flake: Core Animation moves it (no per-frame CPU work); we only settle it on arrival.
 struct Flake {
     let overlay: Overlay
     let layer: CALayer
     let startAt: CFTimeInterval
-    let fromY: CGFloat, toY: CGFloat       // overlay-local
+    let fromY: CGFloat, toY: CGFloat
     let arriveAt: CFTimeInterval
-    let key: UInt64?          // surface it lands on (nil = falls off the bottom)
+    let key: UInt64?
     let localX: CGFloat
     let area: CGFloat
 }
 
-/// Resize spill: screen-space snow clumps in the front overlay, with gravity and live landings.
 struct Spill {
     let layer: CALayer
     var pos: CGPoint
@@ -1116,10 +1143,9 @@ struct Spill {
     let area: CGFloat
     let source: UInt64
     let fromDock: Bool
-    var ttl: CGFloat = .infinity       // finite: a fading poof particle
+    var ttl: CGFloat = .infinity
 }
 
-/// Water drips, splashes, and snapped icicle shards in the front overlay.
 struct WaterDrop {
     enum Kind { case drop, splash, iceShard }
     let kind: Kind
@@ -1134,7 +1160,6 @@ struct WaterDrop {
     var maxTtl: CGFloat = 0.3
 }
 
-/// A snowman or a snowball sitting on a surface.
 final class Prop {
     enum Kind { case snowman, ball }
     let kind: Kind
@@ -1144,9 +1169,9 @@ final class Prop {
     var scale: CGFloat
     var host: UInt64?
     var localX: CGFloat = 0
-    var pos = CGPoint.zero     // global, bottom centre
+    var pos = CGPoint.zero
     var vy: CGFloat = 0
-    var vx: CGFloat = 0        // while falling off (shaken / host gone) or thrown
+    var vx: CGFloat = 0
     var grounded = false
     var thrown = false
     let decoSide: CGFloat = Bool.random() ? 1 : -1
@@ -1195,7 +1220,6 @@ final class Plow {
     var front: CGFloat { x + layer.bounds.width / 2 - 2 * S }
 }
 
-/// A snowball being rolled by a mouse drag along a pile.
 final class Roll {
     let key: UInt64
     let startMinX: CGFloat, startTop: CGFloat
@@ -1209,7 +1233,6 @@ final class Roll {
     }
 }
 
-/// A loose ball picked up by hand; retain the pickup attachment until the gesture ends.
 final class Carry {
     let prop: Prop
     let host: UInt64
@@ -1231,22 +1254,20 @@ final class Carry {
     func position(at p: CGPoint) -> CGPoint { CGPoint(x: p.x + offset.width, y: p.y + offset.height) }
 }
 
-/// Melted snow flowing down as glistening sky-blue water droplets / trickling streams.
 struct MeltDrop {
     let layer: CALayer
     var pos: CGPoint
     var vx: CGFloat
     var vy: CGFloat
     var width: CGFloat
-    var cling: CGFloat          // > 0: clinging trickle slowly sliding down edge before falling
+    var cling: CGFloat
     let source: UInt64
     let fromDock: Bool
     let isSplash: Bool
-    var ttl: CGFloat            // finite for splash droplets, .infinity for falling drops
+    var ttl: CGFloat
     let maxTTL: CGFloat
 }
 
-/// Glowing ember spark rising from the campfire cursor.
 struct CampfireSpark {
     let layer: CALayer
     var pos: CGPoint
@@ -1257,7 +1278,6 @@ struct CampfireSpark {
     let phase: CGFloat
 }
 
-/// Faint translucent white steam puff rising from actively melting snow.
 struct CampfireSteam {
     let layer: CALayer
     var pos: CGPoint
@@ -1268,9 +1288,6 @@ struct CampfireSteam {
     let baseSize: CGFloat
 }
 
-// MARK: - Engine
-
-/// Selector target for CADisplayLink (Engine isn't an NSObject).
 final class LinkTarget: NSObject {
     let f: () -> Void
     init(_ f: @escaping () -> Void) { self.f = f }
@@ -1326,8 +1343,6 @@ final class Engine {
     var lastGust: CFTimeInterval = -.infinity
     var lastDust: CFTimeInterval = -.infinity
     var gustPending = false
-    /// Wind and icicle swipes read the pointer with a short-lived timer instead of a global
-    /// .mouseMoved monitor: while one was installed, hover labels in other apps flickered.
     var windSampler: Timer?
     var windSamplePoint: CGPoint?
     var windStillSince: CFTimeInterval = 0
@@ -1335,9 +1350,7 @@ final class Engine {
     var flakePool: [CALayer] = []
     var lastPileDraw: CFTimeInterval = 0
     var windowSource: WindowProvider = SystemWindows()
-    /// Dock top edge for an overlay: AX / Dock prefs, or scripted in the showcase.
     var dockSource: (Overlay) -> (CGFloat, CGFloat, CGFloat)? = { o in o.screen.flatMap { DockGeometry.span(for: $0) } }
-    /// Showcase drives a virtual clock and moves flakes itself (render(in:) can't see CA animations).
     var virtualNow: CFTimeInterval?
     func clock() -> CFTimeInterval { virtualNow ?? CACurrentMediaTime() }
     var last = CACurrentMediaTime()
@@ -1352,23 +1365,20 @@ final class Engine {
     var tickCount = 0
     var demoBoost: CGFloat = 1
     var mouseIsDown = false
-    var forceFast = false        // debug: behave as if the mouse were held (to measure drag cost)
-    var displayLink: AnyObject?  // CADisplayLink (macOS 14+) while the mouse is down
+    var forceFast = false
+    var displayLink: AnyObject?
 
-    /// A window being dragged by its title bar. Its snow follows the mouse directly
-    /// (frame at mouse-down + mouse delta) instead of waiting for the window list to catch up.
     struct Drag {
         let id: CGWindowID
         let frame0: CGRect
         let p0: CGPoint
         var p: CGPoint
-        var confirmed = false            // the window list showed the window really moving
-        var bias = CGSize.zero           // persistent offset learned from the window list (e.g. menu bar clamp)
+        var confirmed = false
+        var bias = CGSize.zero
         var pendingDiff: CGSize?
-        var pendingAt: CGPoint?          // mouse position when pendingDiff was seen
+        var pendingAt: CGPoint?
         func predicted(_ q: CGPoint) -> CGRect {
             var f = frame0.offsetBy(dx: q.x - p0.x + bias.width, dy: q.y - p0.y + bias.height)
-            // windows can't go above the menu bar
             if let sc = NSScreen.screens.first(where: { $0.frame.contains(q) }), f.maxY > sc.visibleFrame.maxY {
                 f.origin.y = sc.visibleFrame.maxY - f.height
             }
@@ -1376,22 +1386,18 @@ final class Engine {
         }
     }
     var drag: Drag?
-    var predictDrag = !ProcessInfo.processInfo.arguments.contains("--legacydrag")   // debug: old behaviour
+    var predictDrag = !ProcessInfo.processInfo.arguments.contains("--legacydrag")
 
-    /// Shake detection for a title-bar drag: fast strokes that suddenly turn around. Per axis we keep the
-    /// fastest speed of the current stroke (decaying, so a slow drift doesn't count); a reversal after a
-    /// fast stroke is a jolt, and the stroke's velocity is what the snow keeps going with (inertia).
     struct Shake {
         var p: CGPoint, t: CFTimeInterval
-        var v = CGPoint.zero              // smoothed window velocity, pt/s
-        var peak = CGPoint.zero           // fastest signed speed of the current stroke, per axis
+        var v = CGPoint.zero
+        var peak = CGPoint.zero
         var jolts: [CFTimeInterval] = []
-        var shed = 0                      // jolts that shook snow off during this drag
+        var shed = 0
     }
     var shake: Shake?
-    var shakeJolts = 0, shakeSheds = 0, dragCount = 0       // debug counters (dump)
-    static let shakeSpeed: CGFloat = 650     // pt/s a stroke must reach before turning around
-    /// debug (--laglog <file>): when the dragged window's frame changes in `wins`, log time + origin
+    var shakeJolts = 0, shakeSheds = 0, dragCount = 0
+    static let shakeSpeed: CGFloat = 650
     var lagLog: FileHandle? = {
         let a = ProcessInfo.processInfo.arguments
         guard let i = a.firstIndex(of: "--laglog"), i + 1 < a.count else { return nil }
@@ -1401,10 +1407,8 @@ final class Engine {
     var lagLast: CGPoint?
     func lagWrite(_ line: String) { lagLog?.write((line + "\n").data(using: .utf8)!) }
 
-    static let snowmanThreshold: CGFloat = 9 * S     // ball radius that turns into a snowman
+    static let snowmanThreshold: CGFloat = 9 * S
     static let maxBall: CGFloat = 16 * S
-
-    // MARK: saved state (snow survives quitting / relaunching / updating the app)
 
     struct SavedPile: Codable { var key: UInt64; var width: Double; var heights: [Float] }
     struct SavedProp: Codable { var snowman: Bool; var scale: Double; var host: UInt64; var localX: Double; var balls: Bool; var style: SnowmanStyle? = nil }
@@ -1434,7 +1438,6 @@ final class Engine {
         }
     }
 
-    /// Put back the snow saved by the previous run on windows that are still there (same width).
     func restoreState() {
         guard virtualNow == nil, let d = try? Data(contentsOf: Engine.stateURL),
               let st = try? JSONDecoder().decode(SavedState.self, from: d), Date().timeIntervalSince(st.time) < 30 * 60 else { return }
@@ -1469,14 +1472,119 @@ final class Engine {
         installMouseMonitors()
         installPowerObservers()
         startExposeWatch()
+        attachFrontmostWatcher()
         updateRate()
         if Engine.shouldSleep() { setPaused(true) }
     }
 
-    // MARK: Mission Control
-    // The front overlay is .transient, so the window server itself hides the snow on windows during
-    // Mission Control. Its occlusion change is our (event-driven) cue to re-read the window list, where
-    // Mission Control's shield window tells us to freeze the geometry: windows are shrunk thumbnails then.
+    private lazy var primaryAXWatcher = AXWindowWatcher { [weak self] wid, frame, mini in
+        self?.handleAXWindowMinimize(wid: wid, fallbackFrame: frame, miniaturized: mini)
+    }
+    private lazy var secondaryAXWatcher = AXWindowWatcher { [weak self] wid, frame, mini in
+        self?.handleAXWindowMinimize(wid: wid, fallbackFrame: frame, miniaturized: mini)
+    }
+    private struct TitlebarClick {
+        let id: CGWindowID
+        let frame: CGRect
+        let surface: Surface
+        var until: CFTimeInterval
+    }
+    private var minimizingWindows: [CGWindowID: CFTimeInterval] = [:]
+    private var preMinimizeSnapshots: [CGWindowID: (frame: CGRect, surface: Surface)] = [:]
+    private var recentTitlebarClick: TitlebarClick?
+    private var downTitlebarClick: TitlebarClick?
+    var titlebarChecks: [DispatchWorkItem] = []
+    var deminiChecks: [DispatchWorkItem] = []
+
+    func attachFrontmostWatcher(pid: pid_t? = nil) {
+        guard virtualNow == nil, !paused else { primaryAXWatcher.detach(); secondaryAXWatcher.detach(); return }
+        let target = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        primaryAXWatcher.attach(pid: target)
+    }
+
+    private func handleAXWindowMinimize(wid: CGWindowID?, fallbackFrame: CGRect?, miniaturized: Bool) {
+        guard !paused else { return }
+        let resolvedID: CGWindowID? = wid ?? fallbackFrame.flatMap { f in
+            func matches(_ frame: CGRect) -> Bool {
+                abs(frame.minX - f.minX) < 6 && abs(frame.maxY - f.maxY) < 6 && abs(frame.width - f.width) < 6
+            }
+            return wins.first {
+                matches($0.frame) || preMinimizeSnapshots[$0.id].map { matches($0.frame) } == true
+            }?.id
+        }
+        if miniaturized {
+            if let id = resolvedID {
+                minimizingWindows[id] = clock() + 1.2
+                if wins.contains(where: { $0.id == id }) {
+                    CATransaction.begin(); CATransaction.setDisableActions(true)
+                    applyWins(wins.filter { $0.id != id })
+                    if recentTitlebarClick?.id == id { cancelTitlebarChecks() }
+                    if geometryChanged { redrawPiles(paths: false); geometryChanged = false }
+                    updateProps(dt: 0)
+                    CATransaction.commit()
+                    return
+                }
+            }
+            refreshGeometryAndDraw()
+        } else {
+            if let id = resolvedID { minimizingWindows.removeValue(forKey: id) }
+            refreshGeometryAndDraw()
+            deminiChecks.forEach { $0.cancel() }
+            deminiChecks = [0.15, 0.35].map { delay in
+                let item = DispatchWorkItem { [weak self] in
+                    guard let self, !self.paused else { return }
+                    self.refreshGeometryAndDraw()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                return item
+            }
+        }
+    }
+
+    private func cancelTitlebarChecks() {
+        titlebarChecks.forEach { $0.cancel() }
+        titlebarChecks.removeAll()
+        recentTitlebarClick = nil
+        secondaryAXWatcher.detach()
+    }
+
+    private func titlebarClick(for id: CGWindowID, at now: CFTimeInterval) -> TitlebarClick? {
+        if let click = downTitlebarClick, click.id == id { return click }
+        if let click = recentTitlebarClick, click.id == id, now <= click.until { return click }
+        return nil
+    }
+
+    private func scheduleTitlebarChecks(for click: TitlebarClick) {
+        titlebarChecks.forEach { $0.cancel() }
+        recentTitlebarClick = click
+        let delays: [TimeInterval] = [0.03, 0.08, 0.16, 0.3, 0.5]
+        titlebarChecks = delays.enumerated().map { idx, delay in
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, !self.paused else { return }
+                self.refreshGeometryAndDraw()
+                if !self.wins.contains(where: { $0.id == click.id }) {
+                    self.cancelTitlebarChecks()
+                } else if idx == delays.count - 1 {
+                    self.titlebarChecks.removeAll()
+                    self.secondaryAXWatcher.detach()
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+            return item
+        }
+    }
+
+    func refreshGeometryAndDraw() {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        refreshGeometry()
+        if geometryChanged {
+            redrawPiles(paths: false)
+            geometryChanged = false
+        }
+        updateProps(dt: 0)
+        CATransaction.commit()
+    }
+
     var occlusionObserver: Any?
     var exposeChecks: [DispatchWorkItem] = []
     var exposeAt: CFTimeInterval = 0
@@ -1488,14 +1596,11 @@ final class Engine {
                                                                    object: nil, queue: .main) { [weak self] n in
             guard let self, let w = n.object as? NSWindow, self.overlays.contains(where: { $0.window === w }) else { return }
             self.occlusionEvents += 1
-            // the shield can appear a moment after the occlusion change: look now and twice more
             self.exposeChecks.forEach { $0.cancel() }
             self.exposeChecks = [0, 0.15, 0.4].map { delay in
                 let item = DispatchWorkItem { [weak self] in
                     guard let self, !self.paused else { return }
-                    CATransaction.begin(); CATransaction.setDisableActions(true)
-                    self.refreshGeometry()
-                    CATransaction.commit()
+                    self.refreshGeometryAndDraw()
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
                 return item
@@ -1503,9 +1608,6 @@ final class Engine {
         }
     }
 
-    /// Tick only as fast as needed: 60 Hz while the mouse is down (drag / rolling),
-    /// 30 Hz while something animates on the CPU side, 4 Hz for snowfall,
-    /// 2–4 Hz when only resting snow has to follow windows, 1 Hz otherwise, and nothing while paused.
     func desiredInterval() -> Double? {
         if paused { return nil }
         if mouseIsDown || forceFast { return lowPower ? 1.0 / 30 : 1.0 / 60 }
@@ -1520,10 +1622,9 @@ final class Engine {
     }
 
     func updateRate() {
-        if virtualNow != nil { return }        // showcase steps the engine itself
+        if virtualNow != nil { return }
         let want = desiredInterval()
         if want == nil { timer?.invalidate(); timer = nil; stopLink(); interval = 0; return }
-        // mouse down: tick in step with the display (no timer phase drift / tolerance slop)
         if predictDrag, want! <= 1.0 / 60 + 1e-6, #available(macOS 14, *), let sc = NSScreen.main ?? NSScreen.screens.first {
             if displayLink == nil {
                 timer?.invalidate(); timer = nil
@@ -1551,10 +1652,9 @@ final class Engine {
         guard let l = displayLink else { return }
         if #available(macOS 14, *) { (l as? CADisplayLink)?.invalidate() }
         displayLink = nil
-        if timer == nil { interval = 0 }    // force updateRate to start a timer
+        if timer == nil { interval = 0 }
     }
 
-    /// Stop all work while displays sleep, the screen is locked or the session is switched out.
     func installPowerObservers() {
         powerSource = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
@@ -1563,12 +1663,26 @@ final class Engine {
         if let source = powerSource { CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes) }
         updatePower()
         let ws = NSWorkspace.shared.notificationCenter
-        for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification, NSWorkspace.didActivateApplicationNotification] {
-            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in
-                if n != NSWorkspace.didActivateApplicationNotification { DockGeometry.invalidate() }   // Dock width changes
+        for n in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification,
+                  NSWorkspace.didActivateApplicationNotification, NSWorkspace.didHideApplicationNotification,
+                  NSWorkspace.didUnhideApplicationNotification] {
+            ws.addObserver(forName: n, object: nil, queue: .main) { [weak self] note in
+                if n == NSWorkspace.didLaunchApplicationNotification || n == NSWorkspace.didTerminateApplicationNotification {
+                    DockGeometry.invalidate()
+                }
                 guard let self else { return }
+                if n == NSWorkspace.didActivateApplicationNotification {
+                    let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    self.attachFrontmostWatcher(pid: app?.processIdentifier)
+                } else if n == NSWorkspace.didTerminateApplicationNotification,
+                          let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                    if self.primaryAXWatcher.pid == app.processIdentifier { self.primaryAXWatcher.detach() }
+                    if self.secondaryAXWatcher.pid == app.processIdentifier { self.secondaryAXWatcher.detach() }
+                } else if n == NSWorkspace.didHideApplicationNotification {
+                    self.lastAppHide = self.clock()
+                }
                 self.lastGeometryChange = self.clock()
-                self.refreshGeometry()
+                self.refreshGeometryAndDraw()
             }
         }
         for (n, pause) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false),
@@ -1602,11 +1716,10 @@ final class Engine {
         updateRate()
     }
 
-    let noPause = ProcessInfo.processInfo.arguments.contains("--nopause")   // debug: measure CPU while locked
+    let noPause = ProcessInfo.processInfo.arguments.contains("--nopause")
 
     var pauseWatch: Timer?
 
-    /// Locked or all displays asleep, read directly (backup in case a wake/unlock notification is missed).
     static func shouldSleep() -> Bool {
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         return locked || CGDisplayIsAsleep(CGMainDisplayID()) != 0
@@ -1619,20 +1732,26 @@ final class Engine {
         campfireVel = .zero; campfireLastPoint = nil
         pauseWatch?.invalidate(); pauseWatch = nil
         if p {
-            // every 2 s while paused: resume if we are actually unlocked and awake
             pauseWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
                 if !Engine.shouldSleep() { self?.setPaused(false) }
             }
             pauseWatch?.tolerance = 1
         }
         if p {
+            primaryAXWatcher.detach()
+            cancelTitlebarChecks()
+            downTitlebarClick = nil
+            deminiChecks.forEach { $0.cancel() }; deminiChecks.removeAll()
+            minimizingWindows.removeAll()
+            preMinimizeSnapshots.removeAll()
             dropAllFlakes()
         } else {
+            attachFrontmostWatcher()
             refreshFullscreenState(force: true)
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         applyOverlayVisibility(animated: false)
-        for o in overlays { o.root.speed = p ? 0 : 1 }   // freezes plow beacon etc. on the GPU side too
+        for o in overlays { o.root.speed = p ? 0 : 1 }
         CATransaction.commit()
         updateRate()
     }
@@ -1704,16 +1823,12 @@ final class Engine {
 
     static func dockKey(_ i: Int) -> UInt64 { (1 << 40) + UInt64(i) }
 
-    // MARK: geometry
-
-    /// Full window list. During a confirmed drag, use this snapshot for reconciliation too,
-    /// before restoring the predicted frame for display.
     func refreshGeometry(reconcilingDrag: Bool = false) {
-        lastGeometryPoll = clock()
+        let now = clock()
+        lastGeometryPoll = now
         var list = windowSource.fetch()
         geometryReads += 1
         setExpose(windowSource.exposeActive)
-        // Mission Control: windows are shrunk thumbnails; keep the real geometry (and the snow) as it was
         if expose { return }
         popupFrames = windowSource.popupFrames
         refreshFullscreenState()
@@ -1722,22 +1837,63 @@ final class Engine {
                 reconcileDrag(with: frame)
             }
         }
-        // while a title-bar drag is followed by prediction, the list's (older) frame mustn't pull it back
         if let d = drag, d.confirmed, let i = list.firstIndex(where: { $0.id == d.id }),
            let cur = wins.first(where: { $0.id == d.id }) {
-            list[i] = Win(id: d.id, frame: cur.frame, z: list[i].z, surface: list[i].surface)
+            list[i] = Win(id: d.id, frame: cur.frame, z: list[i].z, surface: list[i].surface, pid: list[i].pid)
         }
+        if !minimizingWindows.isEmpty {
+            let present = Set(list.lazy.map(\.id))
+            minimizingWindows = minimizingWindows.filter { $0.value > now && present.contains($0.key) }
+        }
+        for i in list.indices {
+            let w = list[i]
+            guard minimizingWindows[w.id] == nil else { continue }
+            let frame = w.frame
+            if let click = titlebarClick(for: w.id, at: now) {
+                let narrower = frame.width < click.frame.width
+                let shorter = frame.height < click.frame.height
+                let down = click.frame.maxY - frame.maxY
+                if !mouseIsDown &&
+                    ((frame.width < click.frame.width * 0.9 && frame.height < click.frame.height * 0.9) ||
+                     (down > 24 && (frame.width < click.frame.width - 10 || frame.height < click.frame.height - 10))) {
+                    minimizingWindows[w.id] = now + 1.2
+                    continue
+                }
+                if (narrower && shorter) || (down > 0 && (narrower || shorter)) {
+                    list[i] = Win(id: w.id, frame: click.frame, z: w.z, surface: true, pid: w.pid)
+                    continue
+                }
+            }
+            let key = UInt64(w.id)
+            if !mouseIsDown, let stable = preMinimizeSnapshots[w.id],
+               frame.maxY < stable.frame.maxY, frame.width < stable.frame.width, frame.height < stable.frame.height {
+                if frame.width < stable.frame.width * 0.75 && frame.height < stable.frame.height * 0.75 &&
+                    frame.maxY < stable.frame.maxY - 20 {
+                    minimizingWindows[w.id] = now + 1.2
+                    continue
+                }
+                if let previous = surfaces[key],
+                   previous.minX != frame.minX || previous.width != frame.width || previous.top != frame.maxY { continue }
+            }
+            if w.surface, preMinimizeSnapshots[w.id]?.frame != frame || preMinimizeSnapshots[w.id]?.surface.z != w.z {
+                let surface = Surface(key: key, minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
+                preMinimizeSnapshots[w.id] = (frame, surface)
+            }
+        }
+        if !minimizingWindows.isEmpty { list.removeAll { minimizingWindows[$0.id] != nil } }
         applyWins(list)
     }
 
-    /// Mission Control is up: fade all the snow on windows / the Dock out, and back in when it closes.
     var expose = false
     var fullscreenOverlays = Set<Int>()
     private var fullscreenStates: [CGDirectDisplayID: Bool] = [:]
     private var lastFullscreenCheck: CFTimeInterval = -.infinity
+    private var lastSpaceSwitch: CFTimeInterval = -.infinity
+    private var lastAppHide: CFTimeInterval = -.infinity
     var spaceChecks: [DispatchWorkItem] = []
 
     func scheduleSpaceRefresh() {
+        lastSpaceSwitch = clock()
         guard virtualNow == nil else { return }
         spaceChecks.forEach { $0.cancel() }
         spaceChecks = [0, 0.25].map { delay in
@@ -1746,6 +1902,8 @@ final class Engine {
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 self.refreshFullscreenState(force: true)
                 self.refreshGeometry()
+                if self.geometryChanged { self.redrawPiles(paths: false); self.geometryChanged = false }
+                self.updateProps(dt: 0)
                 CATransaction.commit()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
@@ -1760,8 +1918,6 @@ final class Engine {
             return
         }
         let now = clock()
-        // Space notifications refresh immediately. Throttle the backup check independently
-        // from window geometry polling, which can run several times per second during a drag.
         if force || now - lastFullscreenCheck >= 2 {
             lastFullscreenCheck = now
             fullscreenStates = DisplaySpaces.fullscreenStates(for: overlays.compactMap(\.displayID))
@@ -1851,12 +2007,10 @@ final class Engine {
         }
     }
 
-    /// Put the dragged window at `f` and move its snow + snowmen right now (no implicit animation).
     func moveDragged(to f: CGRect) {
         guard let d = drag, let i = wins.firstIndex(where: { $0.id == d.id }), wins[i].frame != f else { return }
         let old = wins[i]
-        let moved = Win(id: old.id, frame: f, z: old.z, surface: old.surface)
-        // Apply the predicted position now and let the run loop flush its layer changes together.
+        let moved = Win(id: old.id, frame: f, z: old.z, surface: old.surface, pid: old.pid)
         let actionsDisabled = CATransaction.disableActions()
         CATransaction.setDisableActions(true)
         defer { CATransaction.setDisableActions(actionsDisabled) }
@@ -1869,7 +2023,6 @@ final class Engine {
             surfaces[key] = surface
             orderedSurfaces = surfaces.values.sorted { $0.top > $1.top }
             let meltOn = Settings.shared.meltOn
-            // Only the moving pile and piles behind either position can change.
             for surf in surfaces.values {
                 if surf.key != key {
                     guard surf.z > old.z else { continue }
@@ -1890,15 +2043,12 @@ final class Engine {
         updateRoll()
     }
 
-    /// Compare the prediction with the window list. A difference > 2 pt that stays the same while the
-    /// mouse holds still is a real offset (snapping, clamping): adopt it. While moving, the list may
-    /// simply be behind, so never chase it then.
     func reconcileDrag(with f: CGRect) {
         guard var d = drag, d.confirmed else { return }
         let pr = d.predicted(d.p)
         let diff = CGSize(width: f.minX - pr.minX, height: f.minY - pr.minY)
         if lagLog != nil { lagWrite(String(format: "R %.6f %.2f %.2f", CACurrentMediaTime(), diff.width, diff.height)) }
-        if f.size != d.frame0.size { drag = nil; return }     // it's being resized, not moved
+        if f.size != d.frame0.size { drag = nil; return }
         if hypot(diff.width, diff.height) > 2 {
             if let pd = d.pendingDiff, d.pendingAt == d.p, hypot(diff.width - pd.width, diff.height - pd.height) < 1 {
                 d.bias.width += diff.width; d.bias.height += diff.height; d.pendingDiff = nil
@@ -1914,12 +2064,15 @@ final class Engine {
     func refreshDragged() {
         guard let d = downWin, let f = windowSource.frame(of: d.id) else { refreshGeometry(); return }
         guard let i = wins.firstIndex(where: { $0.id == d.id }), wins[i].frame != f else { return }
+        if let click = downTitlebarClick, click.id == d.id,
+           f.width < click.frame.width || f.height < click.frame.height { return }
         var list = wins
-        list[i] = Win(id: d.id, frame: f, z: list[i].z, surface: list[i].surface)
+        list[i] = Win(id: d.id, frame: f, z: list[i].z, surface: list[i].surface, pid: list[i].pid)
         applyWins(list)
     }
 
     func applyWins(_ list: [Win]) {
+        let previousWins = wins
         if !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface }) {
             lastGeometryChange = clock()
         }
@@ -1927,7 +2080,6 @@ final class Engine {
         if lagLog != nil, let id = downWin?.id, let w = list.first(where: { $0.id == id }) { logDraggedFrame(w) }
         var s: [UInt64: Surface] = [:]
         for w in wins where w.surface {
-            // Route piles to their display, whose visibility was already decided by the Space state.
             if !fullscreenOverlays.isEmpty,
                fullscreenOverlays.contains(overlayIndex(for: CGPoint(x: w.frame.midX, y: w.frame.maxY))) {
                 continue
@@ -1952,7 +2104,6 @@ final class Engine {
                 piles[k] = pile
                 var removed: [(x: CGFloat, y: CGFloat, area: CGFloat)] = []
                 if let old = previous[k], surf.z >= 0, !mouseIsDown, abs(old.width - surf.width) > 0.001 {
-                    // not a mouse resize (zoom, tiling, Mission Control / lock-screen scaling): keep all the snow
                     pile.rescale(to: surf.width)
                 } else {
                     removed = pile.resize(from: previous[k], to: surf)
@@ -1960,8 +2111,29 @@ final class Engine {
                 if pile.dirty { pileDirty = true }
                 if let old = previous[k], !removed.isEmpty { spillSnow(removed, from: old) }
             }
+            let now = clock()
+            if !paused, !expose, now - lastSpaceSwitch >= 0.8, now - lastAppHide >= 0.8 {
+                let vanished = previous.filter { k, old in
+                    old.z >= 0 && s[k] == nil && !list.contains { UInt64($0.id) == k } &&
+                        !fullscreenOverlays.contains(overlayIndex(for: CGPoint(x: old.minX + old.width / 2, y: old.top)))
+                }
+                if !vanished.isEmpty { SystemWindows.invalidateExistenceCache() }
+                for (k, old) in vanished {
+                    let id = CGWindowID(k)
+                    aliveCache.removeValue(forKey: k)
+                    let click = titlebarClick(for: id, at: now)
+                    if minimizingWindows[id] != nil || click != nil || !hostAlive(k) {
+                        spillVanishedSurface(k, from: click?.surface ?? preMinimizeSnapshots[id]?.surface ?? old)
+                    }
+                }
+            }
         }
-        for k in surfaces.keys { piles[k]?.lastSeen = Date() }
+        if !preMinimizeSnapshots.isEmpty, !list.elementsEqual(previousWins, by: { $0.id == $1.id }) {
+            let ids = Set(list.lazy.map(\.id))
+            preMinimizeSnapshots = preMinimizeSnapshots.filter { ids.contains($0.key) }
+        }
+        let nowDate = Date()
+        for k in surfaces.keys { piles[k]?.lastSeen = nowDate }
     }
 
     private func logDraggedFrame(_ w: Win) {
@@ -1970,7 +2142,6 @@ final class Engine {
         lagWrite(String(format: "A %.6f %.2f %.2f %@", CACurrentMediaTime(), w.frame.minX, w.frame.minY, drag?.confirmed == true ? "pred" : "list"))
     }
 
-    /// x-intervals (global) of a surface's top band that aren't hidden by windows in front of it.
     func visibleSegments(_ s: Surface) -> [(CGFloat, CGFloat)] {
         var segs: [(CGFloat, CGFloat)] = [(s.minX, s.maxX)]
         guard s.z >= 0 else { return segs }
@@ -1993,8 +2164,6 @@ final class Engine {
         segments[k]?.contains { gx >= $0.0 && gx <= $0.1 } ?? false
     }
 
-    // MARK: tick
-
     func tick() {
         tickCount += 1
         let now = clock()
@@ -2002,8 +2171,6 @@ final class Engine {
         let dt = CGFloat(min(0.25, now - last))
         last = now
 
-        // Confirmed drag: verify the prediction at ~15 Hz, half from the full window list.
-        // Other mouse-down activity checks one window per frame between full snapshots.
         if let d = drag, d.confirmed {
             if tickCount % 8 == 0 {
                 refreshGeometry(reconcilingDrag: true)
@@ -2025,7 +2192,6 @@ final class Engine {
         updateSpills(dt: dt)
         updateWaterDrops(dt: dt)
         updateCampfire(dt: dt, now: now)
-        // every ~10 ticks while fast (drag / animations, as before), at most every 1.25 s when slow
         if now - lastRelax >= min(1.25, 10 * Double(dt)) {
             lastRelax = now
             for p in piles.values where p.mean > 0.05 { if p.relax() { pileDirty = true } }
@@ -2042,9 +2208,8 @@ final class Engine {
         updateDockSnowmen(now: now)
         updateProps(dt: dt)
         updateRoll()
-        // pile paths: immediately when windows move, ~20 Hz while campfire melts or plow pushes, otherwise ~2.5 Hz
         let pileInterval: CFTimeInterval = (campfireMelting || !plows.isEmpty) ? 0.05 : 0.4
-        if geometryChanged || (pileDirty && now - lastPileDraw > pileInterval) {   // moves: cheap re-position
+        if geometryChanged || (pileDirty && now - lastPileDraw > pileInterval) {
             redrawPiles(); pileDirty = false; geometryChanged = false; lastPileDraw = now
         }
         CATransaction.commit()
@@ -2065,7 +2230,6 @@ final class Engine {
         }
 
         var want: NSEvent.EventTypeMask = []
-        // Campfire follows the pointer closely, so it keeps the event monitor; wind and melt poll (see windSampler).
         if Settings.shared.campfireOn { want.insert(.mouseMoved); want.insert(.rightMouseDragged) }
         updateWindSampler()
         if want == mouseMoveMask { return }
@@ -2083,7 +2247,6 @@ final class Engine {
         }
     }
 
-    /// Starts the wind sampler once the pointer moves (checked from tick, no event monitor needed).
     func updateWindSampler() {
         let want = virtualNow == nil && !paused && !Settings.shared.campfireOn &&
             (Settings.shared.windOn || Settings.shared.meltOn)
@@ -2097,7 +2260,6 @@ final class Engine {
         windSampler = t
     }
 
-    /// 60 Hz while the pointer moves; stops after it has been still for half a second.
     func sampleWind() {
         let now = clock(), p = NSEvent.mouseLocation
         if paused || Settings.shared.campfireOn || now - windStillSince > 0.5 {
@@ -2105,7 +2267,7 @@ final class Engine {
         }
         guard p != windSamplePoint else { return }
         windSamplePoint = p; windStillSince = now
-        if !mouseIsDown { mouseWind(at: p) }     // drags already feed mouseWind from their own monitor
+        if !mouseIsDown { mouseWind(at: p) }
     }
 
     func mouseWind(at p: CGPoint) {
@@ -2127,7 +2289,6 @@ final class Engine {
         let strength: CGFloat = [0.7, 1, 1.4][Settings.shared.windStrength]
         guard speed > 1200 / strength else { return }
         gustPending = true
-        // Keep the event handler constant-time; at most one bounded gust can be queued.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.gustPending = false
@@ -2178,7 +2339,6 @@ final class Engine {
                               arriveAt: now + duration + 0.12, key: surface?.key, localX: lx, area: f.area)
             pushed += 1; windPushed += 1
         }
-        // Six particles per 0.1 s bounds continuous wiping to 60 particles/s.
         if now - lastDust >= 0.1, abs(velocity.x) > 300,
            let surf = orderedSurfaces.first(where: { s in
                guard let pile = piles[s.key], isVisible(s.key, p.x) else { return false }
@@ -2214,7 +2374,6 @@ final class Engine {
         pile.icicleLayoutWidth = width
         var seed = surf.key
         func sample(_ range: ClosedRange<CGFloat>) -> CGFloat {
-            // SplitMix64 keeps the layout stable as the window moves or reveals more sites on resize.
             seed &+= 0x9e3779b97f4a7c15
             var value = seed
             value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
@@ -2246,7 +2405,6 @@ final class Engine {
         pile.icicleDirty = true
     }
 
-    /// Explicit calls also drive the debug and virtual-desktop melt scenes.
     func meltStep(seconds: CFTimeInterval) {
         guard Settings.shared.meltOn, !paused, seconds > 0 else { return }
         let amount = [CGFloat(0.4), 1.2, 3.0][Settings.shared.meltSpeed] * S * CGFloat(seconds) / 60
@@ -2400,17 +2558,14 @@ final class Engine {
         }
     }
 
-    // MARK: flakes
-
     func updateFlakes(dt: CGFloat, now: CFTimeInterval) {
-        // settle the flakes that have arrived (their landing spot was chosen when they spawned)
         if !flakes.isEmpty {
             var kept: [Flake] = []
             kept.reserveCapacity(flakes.count)
             CATransaction.begin(); CATransaction.setDisableActions(true)
             for f in flakes {
                 if now < f.arriveAt {
-                    if virtualNow != nil {   // showcase: move it ourselves
+                    if virtualNow != nil {
                         let k = min(1, (now - f.startAt) / max(0.001, f.arriveAt - 0.12 - f.startAt))
                         f.layer.position.y = f.fromY + (f.toY - f.fromY) * CGFloat(k)
                     }
@@ -2418,7 +2573,6 @@ final class Engine {
                 }
                 if let k = f.key, let pile = piles[k] {
                     pile.deposit(at: f.localX, area: f.area)
-                    // --demo: extra flakes' worth of snow, spread nearby (keeps the profile smooth)
                     for _ in 0..<Int(demoBoost) - 1 { pile.deposit(at: f.localX + .random(in: -60...60), area: f.area) }
                     pileDirty = true
                 }
@@ -2430,8 +2584,6 @@ final class Engine {
         guard Settings.shared.snowOn else { return }
         let intensity = Settings.shared.intensity
         let rate = (lowPower && intensity == .blizzard ? Intensity.heavy : intensity).flakeRate * (lowPower ? 0.5 : 1)
-        // highest surfaces first: a flake crossing a window top sticks with some chance, otherwise
-        // keeps falling in front of it to the windows / Dock further down (windows are layered).
         for (i, o) in overlays.enumerated() where !fullscreenOverlays.contains(i) {
             let f = o.frame
             spawnDebt += rate * f.width / 100 * dt
@@ -2439,7 +2591,6 @@ final class Engine {
                 spawnDebt -= 1
                 if flakes.count >= 700 { spawnDebt = 0; break }
                 let x = CGFloat.random(in: f.minX...f.maxX)
-                // depth: small flakes read as far away, so they fall slower and fainter (parallax)
                 let depth = CGFloat.random(in: 0...1)
                 let r = (1.3 + 1.4 * depth) * S
                 let v = (48 + 30 * depth + .random(in: -5...5)) * (0.85 + 0.15 * S)
@@ -2476,7 +2627,6 @@ final class Engine {
         }
     }
 
-    /// Shared front-to-back landing rule; spills always stick to the first visible top below.
     func landingSurface(at x: CGFloat, below: CGFloat, above: CGFloat, excluding: UInt64? = nil, snowChance: Bool = false) -> Surface? {
         orderedSurfaces.first { s in
             s.key != excluding && x >= s.minX && x <= s.maxX && s.top < below && s.top >= above &&
@@ -2484,13 +2634,11 @@ final class Engine {
         }
     }
 
-    /// Flutter: a slow side-to-side drift added on top of the straight fall (GPU, additive). It is zero
-    /// at both ends, so the flake still lands exactly where its landing spot was chosen.
     func addSway(_ layer: CALayer, duration: Double) {
         guard virtualNow == nil, duration > 0.4 else { return }
         let amp = CGFloat.random(in: 2.5...8) * S
         let w = 2 * CGFloat.pi / CGFloat.random(in: 2.2...4.6), ph = CGFloat.random(in: 0...(2 * .pi))
-        let D = CGFloat(duration), n = min(48, max(6, Int(duration * 2.5)))   // cubic: ≥5 keys per sway period
+        let D = CGFloat(duration), n = min(48, max(6, Int(duration * 2.5)))
         let endOff = sin(w * D + ph) - sin(ph)
         let sway = CAKeyframeAnimation(keyPath: "position.x")
         sway.values = (0...n).map { i -> CGFloat in
@@ -2512,7 +2660,6 @@ final class Engine {
         return l
     }
 
-    /// A falling snowman/ball hits the Dock: burst into a short puff and leave a small bump of snow.
     func poof(_ m: Prop, on s: Surface) {
         m.remove()
         guard !overlays.isEmpty else { return }
@@ -2543,14 +2690,40 @@ final class Engine {
         updateRate()
     }
 
-    /// `toss`: the velocity the snow had when it came loose (a shaken window); nil = it just crumbles off.
+    private func spillVanishedSurface(_ key: UInt64, from surf: Surface) {
+        guard !overlays.isEmpty, !paused, !expose else { return }
+        for m in props where m.host == key && m !== carry?.prop {
+            let height = piles[key]?.height(at: m.localX) ?? 0
+            m.pos = CGPoint(x: surf.minX + m.localX, y: surf.top + height * (m.kind == .snowman ? 0.45 : 0.5))
+            m.host = nil
+            m.grounded = false
+            m.vx = 0
+        }
+        if let pile = piles.removeValue(forKey: key) {
+            var samples: [(x: CGFloat, y: CGFloat, area: CGFloat)] = []
+            for i in pile.heights.indices where pile.heights[i] > 0.01 {
+                let h = pile.heights[i]
+                let x = surf.minX + min(surf.width, CGFloat(i) * Pile.step)
+                samples.append((x: x, y: surf.top + h / 2, area: h * Pile.step))
+            }
+            if !samples.isEmpty { spillSnow(samples, from: surf) }
+            if Settings.shared.meltOn {
+                let sites = pile.icicles.filter { $0.length >= 2 * S && $0.x < surf.width - 12 * S }
+                for site in sites.shuffled().prefix(6) {
+                    spawnIceShard(on: surf, site: site, length: site.length,
+                                  vx: .random(in: -30...30) * S, vy: .random(in: -40...10) * S)
+                }
+            }
+        }
+        updateRate()
+    }
+
     func spillSnow(_ samples: [(x: CGFloat, y: CGFloat, area: CGFloat)], from surf: Surface, toss: CGPoint? = nil) {
         guard !overlays.isEmpty else { return }
         let total = samples.reduce(CGFloat(0)) { $0 + $1.area }
         guard total > 0 else { return }
         let count = min(40, max(1, Int(ceil(total / (30 * S * S)))))
         let area = total / CGFloat(count)
-        // Equal-volume quantiles keep both edges represented, without one layer per pile sample.
         var index = 0, accumulated: CGFloat = 0
         CATransaction.begin(); CATransaction.setDisableActions(true)
         for i in 0..<count {
@@ -2559,7 +2732,6 @@ final class Engine {
                 accumulated += samples[index].area; index += 1
             }
             let sample = samples[index]
-            // a little scatter so it reads as crumbling snow, not a dotted line
             let pos = CGPoint(x: sample.x + .random(in: -3...3) * S, y: sample.y + .random(in: -2...3) * S)
             let o = overlays[overlayIndex(for: pos)]
             let layer = flakeLayer()
@@ -2594,7 +2766,7 @@ final class Engine {
             }
             if f.ttl.isFinite {
                 f.ttl -= dt
-                f.vx *= 1 - min(1, 3 * dt)                   // air drag: a puff, not shrapnel
+                f.vx *= 1 - min(1, 3 * dt)
                 f.layer.opacity = Float(max(0, min(1, f.ttl / 0.25)))
             }
             if landed || f.pos.y < bottom || f.ttl <= 0 {
@@ -2735,18 +2907,14 @@ final class Engine {
         }
     }
 
-    // MARK: piles
-
     static let windowCorner: CGFloat = 12
 
-    /// Snow on one surface as a closed path (global coords): tapers to nothing over the last
-    /// stretch and wraps over the rounded corner (on the Dock it tapers flat along the top).
     func pilePath(_ surf: Surface, _ pile: Pile) -> CGPath? {
         let width = surf.width
         guard width > 30 else { return nil }
         let isDock = surf.z < 0
         let R: CGFloat = isDock ? 0 : Engine.windowCorner
-        let T = isDock ? max(14, 16 * S) : max(R + 4, 16 * S)   // taper length
+        let T = isDock ? max(14, 16 * S) : max(R + 4, 16 * S)
         func drop(_ d: CGFloat) -> CGFloat { R <= 0 || d >= R ? 0 : R - (R * R - (R - d) * (R - d)).squareRoot() }
         func smooth(_ t: CGFloat) -> CGFloat { let u = max(0, min(1, t)); return u * u * (3 - 2 * u) }
         var tops: [CGPoint] = [], bots: [CGPoint] = []
@@ -2760,7 +2928,6 @@ final class Engine {
             tops.append(CGPoint(x: surf.minX + cx, y: base + h))
             bots.append(CGPoint(x: surf.minX + cx, y: base - min(1.5, h)))
             if cx >= width { break }
-            // finer steps on the corners so the curve stays round
             x += d < T ? 1.5 : Pile.step
         }
         let p = CGMutablePath()
@@ -2781,8 +2948,6 @@ final class Engine {
                       height: Pile.maxH + depth + 16)
     }
 
-    /// Clip region for a surface's snow: its band minus the rounded shapes of windows in front.
-    /// Only recomputed when window geometry changes (boolean path ops are the expensive part).
     func clipPath(_ surf: Surface) -> CGPath? {
         guard surf.z > 0 else { return nil }
         let R = Engine.windowCorner
@@ -2796,19 +2961,16 @@ final class Engine {
         return CGPath(rect: band, transform: nil).subtracting(o)
     }
 
-    /// Windows in front whose shape cuts this surface's snow, relative to the surface origin.
     func occluderSignature(_ surf: Surface) -> [CGRect] {
         guard surf.z > 0 else { return [] }
         let band = snowBand(surf)
         return wins.filter { $0.z < surf.z && $0.frame.intersects(band) }.map { $0.frame.offsetBy(dx: -surf.minX, dy: -surf.top) }
     }
 
-    /// Snow layers live in surface-local coordinates, so moving a window only moves a layer.
-    /// Paths are rebuilt only when that pile's heights or width change; masks only when the
-    /// windows in front of it change relative to it.
     func redrawPiles(paths: Bool = true) {
         for (k, view) in pileViews where surfaces[k] == nil || piles[k] == nil {
-            view.container.removeFromSuperlayer(); pileViews[k] = nil
+            view.container.removeFromSuperlayer()
+            pileViews[k] = nil
         }
         let meltOn = Settings.shared.meltOn
         for surf in surfaces.values {
@@ -2829,7 +2991,7 @@ final class Engine {
         let o = overlays[overlayIndex(for: CGPoint(x: surf.minX + surf.width / 2, y: surf.top))]
         if view.container.superlayer !== o.piles { o.piles.addSublayer(view.container) }
         if view.container.isHidden { view.container.isHidden = false }
-        let z = CGFloat(-surf.z)       // front windows' snow above back windows'
+        let z = CGFloat(-surf.z)
         if view.container.zPosition != z { view.container.zPosition = z }
         let position = o.local(CGPoint(x: surf.minX, y: surf.top))
         if view.container.position != position { view.container.position = position }
@@ -2866,8 +3028,6 @@ final class Engine {
         }
     }
 
-    // MARK: props (snowmen & snowballs)
-
     func addProp(_ m: Prop, on key: UInt64, atX gx: CGFloat, fromY: CGFloat) {
         guard let s = surfaces[key] else { return }
         if props.count >= 40, let i = props.firstIndex(where: { $0 !== carry?.prop }) { props.remove(at: i).remove() }
@@ -2884,14 +3044,11 @@ final class Engine {
         addProp(Prop(kind: .snowman, scale: S, withBalls: true), on: key, atX: gx, fromY: fromY)
     }
 
-    // MARK: Dock snowmen (optional mode)
-
     static let maxDockSnowmen = 4
     var nextDockSnowman: CFTimeInterval?
 
     var dockSnowmen: [Prop] { props.filter { $0.kind == .snowman && ($0.host ?? 0) >= Engine.dockKey(0) } }
 
-    /// Every 25–70 s, one snowman pops up on a random snowy, visible spot of a Dock pile (at most 4 in all).
     func updateDockSnowmen(now: CFTimeInterval, force: Bool = false) {
         guard Settings.shared.dockSnowmenOn, !Settings.shared.campfireOn else { nextDockSnowman = nil; return }
         guard let due = nextDockSnowman else { nextDockSnowman = now + .random(in: 6...15); return }
@@ -2954,11 +3111,9 @@ final class Engine {
                     if m.vy <= 0 && m.pos.y <= ground { m.pos.y = ground; m.vy = 0; m.grounded = true }
                 }
             } else if let k = m.host, hostAlive(k) {
-                // its window is only out of the list for now (other Space, minimized, hidden): wait for it
                 m.layer.isHidden = true; m.deco?.isHidden = true
                 continue
             } else {
-                // the window it sat on is gone: fall straight down; poof on the Dock, else off screen
                 m.host = nil; m.grounded = false
                 let oldY = m.pos.y
                 m.vy -= gravity * dt
@@ -3050,7 +3205,6 @@ final class Engine {
         if hitSnowman { saveState() }
     }
 
-    /// Surface owner still around? Dock keys always; windows: asked at most every 2 s per key.
     var aliveCache: [UInt64: (Bool, CFTimeInterval)] = [:]
     func hostAlive(_ k: UInt64) -> Bool {
         if k >= Engine.dockKey(0) { return true }
@@ -3109,8 +3263,6 @@ final class Engine {
         m.layer.add(squash, forKey: "squash")
     }
 
-    // MARK: snowball carrying
-
     func carryCancel() {
         guard let c = carry, !c.cancelled else { return }
         c.cancelled = true; c.active = false
@@ -3165,7 +3317,7 @@ final class Engine {
     func carryEnd(at p: CGPoint) {
         guard let c = carry, c.active, !c.cancelled else { return }
         let m = c.prop
-        m.pos = c.position(at: p)       // release uses the actual grab point, without prediction
+        m.pos = c.position(at: p)
         if clock() - c.lastTime > 0.12 { c.vx = 0; c.vy = 0 }
         let speed = hypot(c.vx, c.vy)
         if speed > 260 * S {
@@ -3214,9 +3366,6 @@ final class Engine {
         place(m)
     }
 
-    // MARK: snowball rolling
-
-    /// mouse down: arm a roll if the press is on a visible pile band of a still window.
     func rollBegin(at p: CGPoint) {
         roll = nil
         guard Settings.shared.snowmenOn, !Settings.shared.campfireOn else { return }
@@ -3232,7 +3381,7 @@ final class Engine {
     func rollMove(to p: CGPoint) {
         guard let r = roll else { return }
         guard let s = surfaces[r.key], abs(s.minX - r.startMinX) < 0.5, abs(s.top - r.startTop) < 0.5 else {
-            rollCancel(); return                                       // the window moved: that's a window drag
+            rollCancel(); return
         }
         let nx = min(max(p.x - s.minX, r.r), s.width - r.r)
         let dx = nx - r.localX
@@ -3264,14 +3413,11 @@ final class Engine {
         guard let r = roll else { return }
         roll = nil
         r.layer.removeFromSuperlayer()
-        // leave a decent ball where it was rather than making it vanish
-        // (the window may have moved since the roll started: keep the ball's spot on the window)
         if r.shown, r.r > 5 * S, let surf = surfaces[r.key] {
             addProp(Prop(kind: .ball, scale: r.r), on: r.key, atX: surf.minX + r.localX, fromY: surf.top + r.r)
         }
     }
 
-    /// mouse up: big ball -> snowman (with a pop), small ball -> snowball left on the edge.
     @discardableResult
     func rollEnd() -> Bool {
         guard let r = roll else { return false }
@@ -3292,8 +3438,6 @@ final class Engine {
         }
         return true
     }
-
-    // MARK: plow
 
     func startPlow() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -3377,7 +3521,7 @@ final class Engine {
                 let f = p.front
                 if f > p.lastFront, let pile = piles[s.key] {
                     p.volume += pile.take(from: p.lastFront - s.minX, to: f - s.minX, fraction: 1)
-                    p.volume = min(p.volume, 1.6 * p.bladeH * p.bladeH)   // the rest spills off the front
+                    p.volume = min(p.volume, 1.6 * p.bladeH * p.bladeH)
                     pileDirty = true
                 }
                 p.lastFront = f
@@ -3448,14 +3592,12 @@ final class Engine {
                 let L = max(10, p.volume / (0.6 * drawH))
                 let path = CGMutablePath()
                 if L <= avail {
-                    // wedge: tallest at the blade, sloping down ahead (area ≈ 0.6·H·L)
                     path.move(to: CGPoint(x: base.x - 2, y: base.y))
                     path.addLine(to: CGPoint(x: base.x - 2, y: base.y + drawH))
                     path.addQuadCurve(to: CGPoint(x: base.x + drawH * 0.25, y: base.y + drawH * 0.98), control: CGPoint(x: base.x + drawH * 0.1, y: base.y + drawH * 1.05))
                     path.addCurve(to: CGPoint(x: base.x + L, y: base.y), control1: CGPoint(x: base.x + L * 0.45, y: base.y + drawH * 0.95), control2: CGPoint(x: base.x + L * 0.7, y: base.y + drawH * 0.2))
                     path.closeSubpath()
                 } else {
-                    // curl over the Dock's right edge while snow pours down
                     let overhang = min(5 * S, max(2 * S, drawH * 0.25))
                     let visL = max(3 * S, avail + overhang)
                     let visH = min(drawH, max(3 * S, visL * 1.6))
@@ -3480,8 +3622,6 @@ final class Engine {
         }
     }
 
-    // MARK: campfire
-
     private func isPointInOwnPopup(_ p: CGPoint) -> Bool {
         let popupLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         return NSApp.windows.contains { w in
@@ -3504,8 +3644,6 @@ final class Engine {
         return o
     }
 
-    /// The fire sits just above the pointer's tip (coals/logs reach ~10 pt below the fire's center),
-    /// so the system arrow, which hangs down-right from its tip, stays fully visible.
     var campfireLift: CGFloat { 11 * S }
 
     func updateCampfirePointer(at p: CGPoint) {
@@ -3553,12 +3691,10 @@ final class Engine {
             return
         }
 
-        // heat, sparks and the drawn fire all use the fire's spot, not the pointer tip
         let p = CGPoint(x: cursor.x, y: cursor.y + campfireLift)
         if let prev = campfireLastPoint, dt > 0.001 {
             let raw = CGPoint(x: (p.x - prev.x) / dt, y: (p.y - prev.y) / dt)
             if hypot(raw.x, raw.y) >= 1050 * S {
-                // Keep the flame low through the brief pause at each reversal.
                 campfireGustUntil = now + 0.14
             }
             let alpha = min(1, dt * 14)
@@ -3585,7 +3721,6 @@ final class Engine {
         campfirePhase += dt
         vis.update(phase: campfirePhase, velocity: campfireVel, flame: campfireFlame)
 
-        // Rising ember sparks (capped at 25)
         sparkDebt += (lowPower ? 7 : 12) * dt * campfireFlame
         while sparkDebt >= 1 {
             sparkDebt -= 1
@@ -3593,11 +3728,9 @@ final class Engine {
             spawnCampfireSpark(near: p, velocity: campfireVel)
         }
 
-        // Heat melting within radius ~68 * S
         let radius = 68 * S
         let dropThreshold = 24.0 * S * S
 
-        // 1) Snow piles & icicles
         for (key, surf) in surfaces {
             guard p.x >= surf.minX - radius, p.x <= surf.maxX + radius else { continue }
             guard let pile = piles[key], !pile.heights.isEmpty else { continue }
@@ -3643,7 +3776,6 @@ final class Engine {
                 }
             }
 
-            // 2) Visible icicles
             if Settings.shared.meltOn, surf.z >= 0,
                p.y >= surf.top - 40 * S - radius, p.y <= surf.top + radius,
                pile.icicles.contains(where: { $0.length > 0 }) {
@@ -3672,7 +3804,6 @@ final class Engine {
             }
         }
 
-        // 3) Snowmen & snowballs
         if !props.isEmpty {
             var propMelted = false
             props.removeAll { m in
@@ -3959,8 +4090,6 @@ final class Engine {
         campfireSteams = kept
     }
 
-    // MARK: mouse (global monitors; the overlay itself stays click-through)
-
     var downPoint: CGPoint?
     var downTime: CFTimeInterval = 0
     var downWin: Win?
@@ -3985,17 +4114,25 @@ final class Engine {
         carryCancel(); carry = nil
         downSnowman = nil
         downIcicle = nil
+        downTitlebarClick = nil
         mouseIsDown = true
         refreshGeometry()
-        if expose || isFullscreen(at: p) { downPoint = nil; downWin = nil; drag = nil; rollCancel(); return }   // Mission Control / fullscreen clicks
+        if expose || isFullscreen(at: p) { downPoint = nil; downWin = nil; drag = nil; rollCancel(); return }
         downPoint = p
         downTime = clock()
         downWin = topWindow(at: p, in: wins)
         drag = nil
         shake = nil
-        // title bar / toolbar strip: a possible window drag
-        if predictDrag, let w = downWin, p.y >= w.frame.maxY - 60 {
-            drag = Drag(id: w.id, frame0: w.frame, p0: p, p: p)
+        if let w = downWin, p.y >= w.frame.maxY - 60 {
+            let key = UInt64(w.id)
+            let surface = surfaces[key] ?? Surface(key: key, minX: w.frame.minX, maxX: w.frame.maxX, top: w.frame.maxY, z: w.z)
+            downTitlebarClick = TitlebarClick(id: w.id, frame: w.frame, surface: surface, until: .infinity)
+            if w.pid != 0, w.pid != primaryAXWatcher.pid {
+                secondaryAXWatcher.attach(pid: w.pid)
+            }
+            if predictDrag {
+                drag = Drag(id: w.id, frame0: w.frame, p0: p, p: p)
+            }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         if let m = prop(at: p, ballsOnly: true), let key = m.host, surfaces[key] != nil {
@@ -4013,10 +4150,11 @@ final class Engine {
     }
 
     func mouseDragged(to p: CGPoint) {
+        if let downPoint, hypot(p.x - downPoint.x, p.y - downPoint.y) > 4 {
+            downTitlebarClick = nil
+        }
         if isFullscreen(at: p) && drag == nil && carry == nil && roll == nil { return }
         if carry != nil { refreshGeometry() }
-        // Run after the window check, including its early returns: the same press reaches
-        // the window behind our click-through overlay and may confirm a title-bar drag.
         defer { carryMove(to: p) }
         if roll != nil {
             CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -4027,8 +4165,6 @@ final class Engine {
         guard var d = drag else { return }
         d.p = p
         if !d.confirmed {
-            // first make sure the window really follows the mouse (some title areas don't drag,
-            // the top edge resizes): one cheap single-window query per event until it moves
             guard let f = windowSource.frame(of: d.id) else { drag = nil; return }
             if f.size != d.frame0.size { drag = nil; return }
             if f.origin == d.frame0.origin {
@@ -4045,22 +4181,20 @@ final class Engine {
         trackShake(d)
     }
 
-    /// Feed the dragged window's motion; on a jolt, shake part of its snow off.
     func trackShake(_ d: Drag) {
         guard Settings.shared.shakeOn else { return }
-        // the mouse, not the predicted frame: its menu-bar clamp can jump tens of pt in one event
         let now = clock(), q = d.p
         guard var s = shake else { shake = Shake(p: q, t: now); return }
         let dt = now - s.t
-        guard dt > 0.004 else { return }                    // let a few pt build up between samples
+        guard dt > 0.004 else { return }
         defer { shake = s }
-        if dt > 0.15 { s.p = q; s.t = now; s.v = .zero; s.peak = .zero; return }   // paused: a new stroke
+        if dt > 0.15 { s.p = q; s.t = now; s.v = .zero; s.peak = .zero; return }
         let raw = CGPoint(x: (q.x - s.p.x) / CGFloat(dt), y: (q.y - s.p.y) / CGFloat(dt))
         s.v = CGPoint(x: s.v.x * 0.45 + raw.x * 0.55, y: s.v.y * 0.45 + raw.y * 0.55)
         s.p = q; s.t = now
         let decay = CGFloat(exp(-dt / 0.3))
         func turned(_ v: CGFloat, _ peak: inout CGFloat) -> CGFloat? {
-            if v * peak < 0 && abs(v) > 250 {             // a real swing back, not a small correction
+            if v * peak < 0 && abs(v) > 250 {
                 let hit = abs(peak) >= Engine.shakeSpeed ? peak : nil
                 peak = v; return hit
             }
@@ -4073,7 +4207,6 @@ final class Engine {
         let fling = CGPoint(x: hx ?? 0, y: hy ?? 0)
         s.jolts = s.jolts.filter { now - $0 < 0.9 } + [now]
         shakeJolts += 1
-        // one back-and-forth while positioning a window (even a fast fling + correction) isn't a shake
         guard s.jolts.count >= 2 else { return }
         s.shed += 1; shakeSheds += 1
         shedFromShake(UInt64(d.id), fling: fling, repeated: s.jolts.count >= 3, knockProps: s.shed >= 2)
@@ -4086,11 +4219,9 @@ final class Engine {
         shakeOff(key, fraction: fraction, fling: fling, knockProps: knockProps)
     }
 
-    /// Knock `fraction` of a surface's snow off as tumbling clumps that keep the window's momentum
-    /// (they land on windows / the Dock below like resize spills), plus a puff of powder.
     func shakeOff(_ key: UInt64, fraction: CGFloat, fling: CGPoint, knockProps: Bool) {
         guard let surf = surfaces[key], let pile = piles[key], !overlays.isEmpty else { return }
-        let f = pile.mean < 0.6 * S ? 1 : fraction           // the last thin layer goes all at once
+        let f = pile.mean < 0.6 * S ? 1 : fraction
         var samples: [(x: CGFloat, y: CGFloat, area: CGFloat)] = []
         for i in pile.heights.indices where pile.heights[i] > 0.01 {
             let h = pile.heights[i], t = h * f
@@ -4099,7 +4230,7 @@ final class Engine {
             samples.append((x: x, y: surf.top + h - t / 2, area: t * Pile.step))
         }
         var snappedShards: [(site: Icicle, length: CGFloat)] = []
-        if pile.icicles.contains(where: { $0.length > 0 }) {        // icicles snap off with it
+        if pile.icicles.contains(where: { $0.length > 0 }) {
             let keep = 1 - min(1, f * 1.5)
             for index in pile.icicles.indices {
                 let oldSite = pile.icicles[index]
@@ -4124,7 +4255,6 @@ final class Engine {
         }
         if !samples.isEmpty {
             spillSnow(samples, from: surf, toss: fling)
-            // fine powder: a short-lived puff over the snow line
             let total = samples.reduce(CGFloat(0)) { $0 + $1.area }
             for _ in 0..<min(16, max(4, Int(total / (40 * S * S)))) {
                 let pos = CGPoint(x: .random(in: surf.minX...surf.maxX), y: surf.top + .random(in: 0...6) * S)
@@ -4155,12 +4285,14 @@ final class Engine {
 
     func mouseUp(at p: CGPoint) {
         mouseIsDown = false
+        let titlebarClick = downTitlebarClick
+        downTitlebarClick = nil
         defer { downSnowman = nil; downIcicle = nil; updateRate() }
         let draggedWindow = drag?.confirmed == true
         if draggedWindow {
+            cancelTitlebarChecks()
             carryCancel()
             drag = nil
-            // final word from the window list (it may have snapped / tiled)
             CATransaction.begin(); CATransaction.setDisableActions(true)
             refreshGeometry(); redrawPiles(paths: false); updateProps(dt: 0)
             CATransaction.commit()
@@ -4170,6 +4302,11 @@ final class Engine {
                 self.refreshGeometry(); self.redrawPiles(paths: false); self.updateProps(dt: 0)
                 CATransaction.commit()
             }
+        } else if var click = titlebarClick, minimizingWindows[click.id] == nil {
+            click.until = clock() + 1.0
+            scheduleTitlebarChecks(for: click)
+        } else {
+            secondaryAXWatcher.detach()
         }
         drag = nil
         CATransaction.begin(); CATransaction.setDisableActions(true)
@@ -4208,11 +4345,9 @@ final class Engine {
         guard Settings.shared.snowmenOn, !Settings.shared.campfireOn, let w0 = downWin else { return }
         refreshGeometry()
         guard let w1 = topWindow(at: p, in: wins), w1.id == w0.id, w1.frame == w0.frame else { return }
-        guard p.y >= w1.frame.maxY - 28 else { return }        // title-bar strip only
+        guard p.y >= w1.frame.maxY - 28 else { return }
         spawnSnowman(onSurface: UInt64(w1.id), atX: p.x, fromY: w1.frame.maxY + 26 * S)
     }
-
-    // MARK: debug / demo hooks
 
     func demoTargets() -> [Win] {
         refreshGeometry()
@@ -4239,13 +4374,11 @@ final class Engine {
         CATransaction.commit()
     }
     func jumpAll() { props.forEach(jump) }
-    /// debug: shake the front window's snow off (as if it were shaken left-right hard)
     func demoShake() {
         guard let w = demoTargets().first else { return }
         shedFromShake(UInt64(w.id), fling: CGPoint(x: 1400, y: 0), repeated: true, knockProps: true)
     }
 
-    /// debug: write surfaces / piles / windows to $TMPDIR/macsnow-debug.txt
     func dump() {
         var out = "interval=\(interval) flakes=\(flakes.count) props=\(props.count) paused=\(paused)\n"
         let settings = Settings.shared
@@ -4271,7 +4404,6 @@ final class Engine {
     }
     func fillAll() { piles.values.forEach { $0.fill() }; pileDirty = true; geometryChanged = true }
 
-    /// Scripted roll on the frontmost demo window: same code path as a real mouse drag.
     func demoRoll() {
         guard let w = demoTargets().first else { return }
         let s = surfaces[UInt64(w.id)]!
@@ -4289,8 +4421,6 @@ final class Engine {
         }
     }
 }
-
-// MARK: - Auto-update (Sparkle 2)
 
 @MainActor
 final class Updater {
@@ -4338,8 +4468,6 @@ final class Updater {
     }
 }
 
-// MARK: - App / menu bar
-
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = Engine()
     var item: NSStatusItem!
@@ -4355,7 +4483,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ n: Notification) { engine.saveState() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        // `kill` / `pkill` / logout: keep the snow for the next launch
         signal(SIGTERM, SIG_IGN)
         termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         termSource?.setEventHandler { [weak self] in self?.engine.saveState(); exit(0) }
@@ -4505,9 +4632,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
-    /// Not trusted yet: show the system Accessibility prompt once, ever (the old per-build key counts too).
-    /// An update re-signed ad hoc loses the grant while System Settings still shows MacSnow switched on, so
-    /// prompting again after every update only nagged; the menu banner offers "권한 다시 설정" instead.
     func askDockAccessOnce() {
         let d = UserDefaults.standard
         guard !AXIsProcessTrusted(), !d.bool(forKey: "axPromptedOnce"), d.string(forKey: "axPromptedBuild") == nil else { return }
@@ -4515,8 +4639,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
-    /// Menu banner: ask TCC again (adds the list entry if it is missing) and open the Accessibility pane,
-    /// where a stale entry from an older build has to be removed (−) and MacSnow switched on again.
     @objc func requestDockAccess() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
@@ -4530,7 +4652,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 let app = NSApplication.shared
-// `MacSnow --showcase <dir>`: render the scripted demo on a virtual desktop to PNG frames and exit.
 if let i = CommandLine.arguments.firstIndex(of: "--showcase") {
     let dir = i + 1 < CommandLine.arguments.count ? CommandLine.arguments[i + 1] : "showcase-out"
     Showcase.run(outDir: dir)
@@ -4544,7 +4665,6 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-popover") {
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)
-// Debug control channel (see notify.sh): plow, spawn, balls, jump, shake, campfire, clear, fill, roll
 for (name, action) in [("plow", { delegate.engine.startPlow() }),
                        ("melt.fast", {
                            delegate.engine.piles.values.forEach { $0.created = .distantPast }
@@ -4561,7 +4681,7 @@ for (name, action) in [("plow", { delegate.engine.startPlow() }),
                        ("clear", { delegate.engine.clearSnow() }),
                        ("fill", { delegate.engine.fillAll() }),
                        ("roll", { delegate.engine.demoRoll() }),
-                       ("rebuild", { delegate.engine.rebuildOverlays() }),   // same as a screen-parameter change
+                       ("rebuild", { delegate.engine.rebuildOverlays() }),
                        ("dump", { delegate.engine.dump() }),
                        ("fast", {
                            delegate.engine.refreshGeometry()
@@ -4578,8 +4698,6 @@ DistributedNotificationCenter.default().addObserver(forName: Notification.Name("
     guard c.count == 4, c.allSatisfy({ $0.isFinite }) else { return }
     delegate.engine.windGust(at: CGPoint(x: c[0], y: c[1]), velocity: CGPoint(x: c[2], y: c[3]))
 }
-// Simulated mouse for drag-lag measurement (tools/testwin.swift lagtest):
-// object = "x,y,windowID,fx,fy,fw,fh" (mouse point + the test window's real frame, AppKit global)
 let sim = SimOverride()
 for (name, act) in [("sim.down", { (p: CGPoint) in delegate.engine.mouseDown(at: p) }),
                     ("sim.drag", { (p: CGPoint) in delegate.engine.mouseDragged(to: p) }),

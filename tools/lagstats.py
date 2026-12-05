@@ -14,7 +14,6 @@ while t < W[-1][0]:
     t += 0.001
 offs.sort()
 print(f"samples={len(offs)} avg={sum(offs)/len(offs):.1f}pt p95={offs[int(len(offs)*.95)]:.1f}pt max={offs[-1]:.1f}pt updates={len(A)}")
-# time lag: for each window move, when did MacSnow first show that position (within 0.5 pt)?
 lags = []
 for (t0, x, y) in W[5:-5]:
     k = bisect.bisect_left(at, t0 - 0.05)

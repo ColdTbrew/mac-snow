@@ -13,6 +13,7 @@
 
 ## 그 밖에
 
+- 저장소의 Swift, Python, 셸, JavaScript 코드에는 첫 줄의 `#!`만 허용하고 주석은 쓰지 않아요. 체크아웃마다 `git config core.hooksPath .githooks`로 스테이징된 코드를 검사하는 커밋 훅을 켜요. 작업 트리 전체는 `python3 tools/lint-no-comments.py`로 검사해요.
 - 빌드: `./build.sh` (Xcode 없이 Command Line Tools만). 실행 확인은 `./build.sh --run` 또는 `/Applications`에 설치한 앱으로 해요. 앱 사본이 여러 개 있으면 Spotlight가 엉뚱한 빌드를 열 수 있어요.
 - 화면 캡처 없이 동작을 확인할 때는 `--showcase <dir>`(가상 화면 렌더링)과 `tools/notify.sh dump`를 써요.
 - 사용자에게 보이는 기능을 바꾸면 README의 기능·메뉴 표도 같이 고쳐요.

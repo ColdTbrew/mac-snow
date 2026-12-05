@@ -1,5 +1,3 @@
-// 업데이트 ZIP의 EdDSA 서명이 앱 Info.plist의 SUPublicEDKey와 맞는지 확인해요.
-// usage: swift tools/verify_update_sig.swift <SUPublicEDKey(base64)> <archive> <edSignature(base64)>
 import CryptoKit
 import Foundation
 

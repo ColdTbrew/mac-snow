@@ -1,9 +1,6 @@
-// Showcase: renders the real snow engine on a virtual, code-drawn desktop (no screen capture).
-// `MacSnow --showcase <dir>` writes frames/fNNNN.png plus a few stills into <dir>.
 import AppKit
 import QuartzCore
 
-/// Scripted fake windows standing in for CGWindowList.
 final class FakeWindows: WindowProvider {
     struct W {
         let id: CGWindowID
@@ -13,12 +10,13 @@ final class FakeWindows: WindowProvider {
         var visible = true
     }
     enum Kind { case finder, music, notes }
-    var list: [W] = []   // front-to-back
+    var list: [W] = []
 
     func fetch() -> [Win] {
         list.filter { $0.visible }.enumerated().map { Win(id: $1.id, frame: $1.frame, z: $0, surface: true) }
     }
     func frame(of id: CGWindowID) -> CGRect? { list.first { $0.id == id && $0.visible }?.frame }
+    func exists(_ id: CGWindowID) -> Bool { list.contains { $0.id == id } }
     func index(_ id: CGWindowID) -> Int { list.firstIndex { $0.id == id }! }
 }
 
@@ -28,7 +26,6 @@ enum Showcase {
     static var dockRect = CGRect(x: 455, y: 6, width: 530, height: 64)
 
     static func run(outDir: String) {
-        // fixed settings for the run only (argument domain: never written to disk)
         UserDefaults.standard.setVolatileDomain(["snowOn": true, "intensity": 1, "snowmenOn": true, "autoPlow": false, "flakesOnTop": false, "hideInFullscreen": true, "windOn": true, "windStrength": 1, "meltOn": true, "meltSpeed": 1, "campfireOn": false, "batteryMode": 2, "shakeOn": true, "shakeStrength": ShakeStrength.normal.rawValue],
                                                 forName: UserDefaults.argumentDomain)
         S = 1.15
@@ -51,7 +48,7 @@ enum Showcase {
             return (dockRect.minX + inset, dockRect.maxX - inset, dockRect.maxY)
         }
         engine.lowPower = false
-        engine.forceFast = true            // re-read (fake) window geometry every step
+        engine.forceFast = true
         var t: CFTimeInterval = 0
         engine.virtualNow = t; engine.last = t; engine.lastPlow = t
         engine.refreshGeometry()
@@ -64,7 +61,7 @@ enum Showcase {
                 t += dt
                 engine.virtualNow = t
                 engine.tick()
-                if record && i % 2 == 0 {          // 15 fps output
+                if record && i % 2 == 0 {
                     render(engine, fake, t, scale: 0.6, path: String(format: "%@/frames/f%04d.png", outDir, frameNo))
                     frameNo += 1
                 }
@@ -74,13 +71,10 @@ enum Showcase {
             render(engine, fake, t, scale: scale, crop: crop, path: "\(outDir)/\(name).png")
         }
 
-        // 0) snow has been falling for a while (not recorded)
         engine.demoBoost = 10
         step(30 * 30)
         engine.demoBoost = 3
-        // 1) snowfall + accumulation
         step(30 * 3, record: true)
-        // 2) drag the front window ("메모") — its snow comes along and keeps collecting
         let notes = fake.index(3)
         let from = fake.list[notes].frame.origin
         step(30 * 2, record: true) { i in
@@ -101,7 +95,6 @@ enum Showcase {
            let gp = engine.pilePath(win, pile) {
             precondition(gp.boundingBoxOfPath.minY < win.top - 6)
         }
-        // 3) roll a snowball along Finder's snow, release -> snowman
         engine.demoBoost = 1
         let finder = fake.list[fake.index(1)].frame
         let y = finder.maxY + 4
@@ -114,37 +107,45 @@ enum Showcase {
         }
         _ = engine.rollEnd()
         step(30 * 1, record: true)
-        // 4) click the title bar of "메모" -> snowman drops in; the rolled one jumps
         let nf = fake.list[notes].frame
-        engine.spawnSnowman(onSurface: UInt64(fake.list[notes].id), atX: nf.minX + nf.width * 0.4, fromY: nf.maxY + 30 * S)
+        let notesSnowman = Prop(kind: .snowman, scale: S, withBalls: true)
+        engine.addProp(notesSnowman, on: 3, atX: nf.minX + nf.width * 0.4, fromY: nf.maxY + 30 * S)
         step(20, record: true)
         engine.props.filter { $0.host == 1 }.forEach(engine.jump)
         step(8, record: true)
         still("still-3-snowmen")
         step(30 * 1, record: true)
-        // 5) close "메모" -> its snowman falls off
-        fake.list[notes].visible = false
+        engine.piles[3]?.fill()
+        engine.piles[3]?.icicles = [Icicle(x: 100, cap: 12 * S, girth: 1, lean: 0, length: 8 * S)]
+        precondition(engine.hostAlive(3), "the Notes window should exist before closing")
+        fake.list.remove(at: notes)
+        engine.refreshGeometry()
+        precondition(engine.piles[3] == nil && engine.spills.contains { $0.source == 3 && $0.area > 0 }, "closing a window should spill its snow")
+        precondition(engine.waterDrops.contains { $0.source == 3 && $0.kind == .iceShard }, "closing a window should snap its icicles")
+        precondition(notesSnowman.host == nil && !notesSnowman.grounded, "closing a window should release its snowman")
         var poofShot = false
         step(30 * 2, record: true) { _ in
-            if !poofShot, !engine.spills.isEmpty { poofShot = true; step(3, record: true); still("still-7-poof") }
+            if !poofShot, !engine.props.contains(where: { $0 === notesSnowman }),
+               engine.spills.contains(where: { $0.source == Engine.dockKey(0) && $0.area == 0 }) {
+                poofShot = true; step(3, record: true); still("still-7-poof")
+            }
         }
-        // 6) resize narrower: Finder's exposed right edge spills onto the Dock below.
+        precondition(poofShot, "the fallen snowman should poof on the Dock")
+        print("window close: snow spilled, icicle snapped, snowman poofed on the Dock")
         let fi = fake.index(1)
         let originalWidth = fake.list[fi].frame.width
         engine.piles[1]?.fill()
-        // Leave room in the receiving pile so the landed clumps visibly add snow.
         if let dock = engine.surfaces[Engine.dockKey(0)], let pile = engine.piles[dock.key] {
             _ = pile.take(from: 500 - dock.minX, to: 690 - dock.minX, fraction: 0.65)
         }
-        engine.mouseIsDown = true          // a mouse resize (non-mouse size changes keep the snow)
+        engine.mouseIsDown = true
         step(30, record: true) { i in
             fake.list[fi].frame.size.width = originalWidth - 250 * CGFloat(i + 1) / 30
             engine.refreshGeometry()
             if i == 18 { still("still-5-spill") }
         }
         engine.mouseIsDown = false
-        step(30, record: true)       // clumps reach the Dock
-        // 7) Dock width change: remove two icons, keeping the Dock centered.
+        step(30, record: true)
         let oldDock = dockRect
         step(18, record: true) { i in
             let inset = 60 * CGFloat(i + 1) / 18
@@ -152,7 +153,6 @@ enum Showcase {
             engine.refreshGeometry()
         }
         step(12, record: true)
-        // 8) snowplow pushes the Dock snow to the edge and pours it off the Dock
         engine.piles[Engine.dockKey(0)]?.fill()
         engine.startPlow()
         var shot = false, spillShot = false, edgeSpillPeak = 0
@@ -179,7 +179,6 @@ enum Showcase {
         let dockMeanAfterPlow = engine.piles[Engine.dockKey(0)]?.mean ?? 99
         precondition(dockMeanAfterPlow < 0.5, "expected Dock snow cleared (mean=\(dockMeanAfterPlow))")
         print("plow edge spill: peak=\(edgeSpillPeak), dockMean=\(dockMeanAfterPlow)")
-        // 9) pick up a loose ball and stack it on the larger one (real mouse handlers).
         if let s = engine.surfaces[2] {
             let base = Prop(kind: .ball, scale: 7 * S)
             let small = Prop(kind: .ball, scale: 5 * S)
@@ -202,7 +201,6 @@ enum Showcase {
                              engine.props.contains(where: { $0.kind == .snowman && $0.host == s.key }))
             still("still-6-stacked")
         }
-        // 10) quick sweeps push falling snow and lift dust off Music's pile.
         if let surf = engine.surfaces[2] {
             engine.piles[2]?.fill(); engine.pileDirty = true
             step(30, record: true) { i in
@@ -220,7 +218,6 @@ enum Showcase {
             still("still-8-wind")
             still("wind-dust-zoom", scale: 3, crop: CGRect(x: surf.minX + 40, y: surf.top - 20, width: 320, height: 90))
             print("wind gusts=\(engine.windGusts) pushed=\(engine.windPushed) dust=\(engine.windDust)")
-            // 11) ten simulated minutes lower the pile and feed the hanging icicles.
             var settings = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             settings["meltSpeed"] = 0
             UserDefaults.standard.setVolatileDomain(settings, forName: UserDefaults.argumentDomain)
@@ -244,7 +241,6 @@ enum Showcase {
                     engine.isVisible(surf.key, surf.minX + pile.icicles[$0].x)
                 }
                 precondition(targets.count >= 2, "expected at least 2 visible icicles to test click and swipe")
-                // Clicking an icicle snaps it and spawns an .iceShard without spawning a snowman.
                 let idx1 = targets[0], site1 = pile.icicles[idx1]
                 let half1 = min(2.2 * S, site1.length * 0.18) * site1.girth
                 let clickPt = CGPoint(x: surf.minX + site1.x + half1 * site1.lean * 0.5, y: surf.top - site1.length * 0.5)
@@ -255,7 +251,6 @@ enum Showcase {
                 precondition(pile.icicles[idx1].length == 0, "clicking an icicle should snap it (length == 0)")
                 precondition(engine.waterDrops.filter { $0.kind == .iceShard }.count == shardsBeforeClick + 1, "clicking an icicle should spawn an .iceShard")
                 precondition(engine.props.count == propsBeforeClick, "clicking an icicle should not spawn a snowman")
-                // Swiping quickly across a visible icicle snaps it.
                 let idx2 = targets[1], site2 = pile.icicles[idx2]
                 let gx2 = surf.minX + site2.x, y2 = surf.top - site2.length * 0.5
                 let shardsBeforeSwipe = engine.waterDrops.filter { $0.kind == .iceShard }.count
@@ -268,7 +263,6 @@ enum Showcase {
                 print("icicle interact: click snapped idx=\(idx1), swipe snapped idx=\(idx2), waterDrops=\(engine.waterDrops.count)")
             }
         }
-        // 12) grab Music by its title bar and shake it: the snow and its snowman fly off.
         let mi = fake.index(2)
         if let surf = engine.surfaces[2] {
             engine.piles[2]?.fill(); engine.pileDirty = true
@@ -291,7 +285,6 @@ enum Showcase {
             step(30 * 2, record: true)
             print("shake mean \(before) -> \(engine.piles[2]?.mean ?? 0), props on Music: \(engine.props.filter { $0.host == 2 }.count)")
         }
-        // Clicking a visible snowman removes it and starts a puff at its position.
         if let surf = engine.surfaces[2] {
             engine.spawnSnowman(onSurface: surf.key, atX: surf.minX + surf.width * 0.8, fromY: surf.top + 30 * S)
             if let snowman = engine.props.last {
@@ -303,7 +296,6 @@ enum Showcase {
                 precondition(!engine.props.contains { $0 === snowman } && engine.spills.count == before + 26)
                 print("snowman click: removed, 26 puff particles")
             }
-            // Render all 4 snowman hat styles side by side to verify accessory variants.
             let styles: [SnowmanStyle] = [
                 SnowmanStyle(hat: .santa, scarf: .red),
                 SnowmanStyle(hat: .beanie, scarf: .pine),
@@ -319,7 +311,6 @@ enum Showcase {
             still("snowmen-styles-zoom", scale: 2, crop: CGRect(x: surf.minX + 20, y: surf.top - 10, width: 320, height: 90))
             print("snowman styles: \(styles.count) hat variants rendered")
 
-            // 13) throw a snowball fast at a snowman: parabolic arc, hit removes snowman + puff.
             step(25)
             let target = Prop(kind: .snowman, scale: S, withBalls: false)
             target.grounded = true
@@ -355,7 +346,6 @@ enum Showcase {
             precondition(hitVerified)
             print("snowball throw: hit snowman, removed with puff particles")
 
-            // 14) Campfire cursor mode: hover over Music's snow to melt a trough into flowing water droplets.
             engine.piles[2]?.fill()
             engine.pileDirty = true
             step(2)
@@ -366,8 +356,6 @@ enum Showcase {
             cfSettings["campfireOn"] = true
             UserDefaults.standard.setVolatileDomain(cfSettings, forName: UserDefaults.argumentDomain)
             engine.applySettings()
-            // The system arrow pointer stays visible in campfire mode; macOS draws it above every window,
-            // so the stills composite one at the pointer tip (black with a white rim, tip at the hotspot).
             let pointer = CAShapeLayer()
             let arrow = CGMutablePath()
             arrow.addLines(between: [CGPoint(x: 0, y: 0), CGPoint(x: 0, y: -17), CGPoint(x: 4, y: -13), CGPoint(x: 7, y: -19.5),
@@ -414,7 +402,6 @@ enum Showcase {
             step(30) { _ in engine.campfirePoint = center; movePointer() }
             precondition(engine.campfireFlame > 0.95, "the campfire should relight once the cursor stops")
             still("still-campfire-cursor", scale: 4, crop: CGRect(x: center.x - 55, y: center.y - 40, width: 110, height: 95))
-            // the fire's lowest part (coals) must stay above the pointer tip, so the arrow is never under it
             if let vis = engine.campfireVisual {
                 let fireBottom = vis.root.frame.minY + vis.coals.frame.minY + (vis.coals.path?.boundingBoxOfPath.minY ?? 0)
                 precondition(fireBottom >= ov.local(center).y - 0.5, "campfire coals should sit above the pointer tip")
@@ -428,7 +415,6 @@ enum Showcase {
             precondition(engine.campfireVisual?.root.isHidden == true, "campfire visual should hide when turned off")
         }
 
-        // 14b) Dock snowmen mode: a few snowmen pop up on the Dock's snow; turning it off removes them.
         do {
             engine.piles[Engine.dockKey(0)]?.fill()
             engine.pileDirty = true
@@ -443,7 +429,6 @@ enum Showcase {
             let spawned = engine.dockSnowmen.count - before
             precondition(spawned > 0 && engine.dockSnowmen.count <= max(before, Engine.maxDockSnowmen), "expected new Dock snowmen within the cap, got \(engine.dockSnowmen.count) (had \(before))")
             precondition(engine.dockSnowmen.allSatisfy { $0.grounded }, "Dock snowmen should settle on the pile")
-            // fixed size: the next one is exactly 0.85×
             ds["dockSnowmenRandomSize"] = false
             UserDefaults.standard.setVolatileDomain(ds, forName: UserDefaults.argumentDomain)
             if let extra = engine.dockSnowmen.last { extra.remove(); engine.props.removeAll { $0 === extra } }
@@ -464,19 +449,21 @@ enum Showcase {
             print("dock snowmen: spawned=\(spawned) max=\(Engine.maxDockSnowmen), removed on off")
         }
 
-        // 15) Fullscreen video / app: hide overlays, Dock snow, and flakes on that display without losing them.
         engine.piles[Engine.dockKey(0)]?.fill()
         engine.pileDirty = true
         step(4)
         let dockMeanBeforeFS = engine.piles[Engine.dockKey(0)]?.mean ?? 0
         precondition(dockMeanBeforeFS > 5 && ov.clip.opacity == 1 && ov.backClip.opacity == 1)
         let propsBeforeFS = engine.props.count
+        let windowPileBeforeFS = engine.piles[1]
         fake.list.insert(.init(id: 99, frame: CGRect(origin: .zero, size: size), title: "YouTube", kind: .music), at: 0)
+        engine.setFullscreenOverlays([0])
         engine.refreshGeometry()
         step(6)
-        precondition(engine.fullscreenOverlays.contains(0), "expected overlay 0 to detect fullscreen")
+        precondition(engine.fullscreenOverlays.contains(0), "expected overlay 0 to enter fullscreen")
         precondition(ov.clip.opacity == 0 && ov.backClip.opacity == 0, "expected front and back clips hidden in fullscreen")
         precondition(engine.surfaces[Engine.dockKey(0)] == nil && engine.surfaces[99] == nil, "expected Dock and fullscreen surfaces hidden")
+        precondition(windowPileBeforeFS != nil && engine.piles[1] === windowPileBeforeFS, "fullscreen should preserve window snow")
         precondition(engine.flakes.isEmpty, "expected flakes cleared on fullscreen display")
         engine.mouseDown(at: CGPoint(x: 400, y: size.height - 10))
         engine.mouseUp(at: CGPoint(x: 400, y: size.height - 10))
@@ -484,6 +471,7 @@ enum Showcase {
         still("still-fullscreen-hidden")
 
         fake.list.removeAll { $0.id == 99 }
+        engine.setFullscreenOverlays([])
         engine.refreshGeometry()
         step(6)
         precondition(engine.fullscreenOverlays.isEmpty, "expected fullscreen state cleared on exit")
@@ -493,10 +481,73 @@ enum Showcase {
         precondition(dockMeanAfterFS >= dockMeanBeforeFS * 0.9, "expected Dock snow preserved across fullscreen")
         print("fullscreen hide: hidden ok, restored dockMean=\(dockMeanAfterFS)")
 
+        let minimizeFrame = CGRect(x: 740, y: 730, width: 220, height: 120)
+        fake.list.insert(.init(id: 100, frame: minimizeFrame, title: "Minimize", kind: .notes), at: 0)
+        engine.refreshGeometry()
+        let minimizePile = engine.piles[100]!
+        minimizePile.fill()
+        let ball = Prop(kind: .ball, scale: 8 * S)
+        engine.addProp(ball, on: 100, atX: 850, fromY: minimizeFrame.maxY)
+        engine.scheduleSpaceRefresh()
+        fake.list[0].visible = false
+        engine.refreshGeometryAndDraw()
+        precondition(engine.piles[100] === minimizePile && ball.host == 100, "switching Spaces should preserve window snow and props")
+        fake.list[0].visible = true
+        engine.refreshGeometry()
+        step(26)
+        let receiver = engine.piles[2]!
+        _ = receiver.take(from: 0, to: engine.surfaces[2]!.width, fraction: 1)
+        let receiverMean = receiver.mean
+        let titlebar = CGPoint(x: minimizeFrame.minX + 15, y: minimizeFrame.maxY - 15)
+        let originalBallPosition = CGPoint(x: minimizeFrame.minX + ball.localX,
+                                           y: minimizeFrame.maxY + minimizePile.height(at: ball.localX) * 0.5)
+        minimizePile.icicles = [Icicle(x: 90, cap: 12, girth: 1, lean: 0, length: 12)]
+        engine.mouseDown(at: titlebar)
+        fake.list[0].frame = CGRect(x: 765, y: 720, width: 210, height: 115)
+        engine.refreshDragged()
+        precondition(engine.wins.first?.frame == minimizeFrame, "mouse-down polling should preserve the click-time frame")
+        engine.mouseUp(at: titlebar)
+        engine.refreshGeometry()
+        precondition(engine.wins.first?.frame == minimizeFrame, "early minimize frames should leave the pile at its origin")
+        fake.list[0].frame = CGRect(x: 1080, y: 140, width: 150, height: 75)
+        engine.refreshGeometry()
+        precondition(fake.exists(100) && engine.piles[100] == nil && ball.host == nil, "titlebar minimize should release snow and props even while the window exists")
+        precondition(ball.pos == originalBallPosition, "the ball should fall from its click-time position")
+        let titlebarSpills = engine.spills.filter { $0.source == 100 && $0.area > 0 }
+        precondition(!titlebarSpills.isEmpty && titlebarSpills.allSatisfy {
+            $0.pos.y >= minimizeFrame.maxY - 2 * S && $0.pos.x >= minimizeFrame.minX - 3 * S && $0.pos.x <= minimizeFrame.maxX + 3 * S
+        }, "snow should spill from the original window top")
+        precondition(engine.waterDrops.contains {
+            $0.kind == .iceShard && $0.source == 100 && $0.pos == CGPoint(x: minimizeFrame.minX + 90, y: minimizeFrame.maxY - 6)
+        }, "the icicle should break from the original window top")
+        engine.refreshGeometry()
+        precondition(engine.piles[100] == nil, "later animation frames should not recreate the pile")
+        fake.list[0].visible = false
+        engine.refreshGeometry()
+        for _ in 0..<60 { engine.updateSpills(dt: dt) }
+        precondition(receiver.mean > receiverMean, "spilled snow should collect on the window below")
+        fake.list[0].frame = minimizeFrame
+        fake.list[0].visible = true
+        engine.refreshGeometry()
+        precondition(engine.piles[100]?.mean == 0, "restoring a minimized window should start with an empty pile")
+
+        fake.list[0] = .init(id: 101, frame: minimizeFrame, title: "Keyboard Minimize", kind: .notes)
+        engine.refreshGeometry()
+        let keyboardPile = engine.piles[101]!
+        keyboardPile.fill()
+        fake.list[0].frame = CGRect(x: 825, y: 670, width: 200, height: 110)
+        engine.refreshGeometry()
+        precondition(engine.piles[101] === keyboardPile, "a small frame change alone should not spill the pile")
+        fake.list[0].frame = CGRect(x: 1080, y: 140, width: 155, height: 87)
+        engine.refreshGeometry()
+        let keyboardSpills = engine.spills.filter { $0.source == 101 && $0.area > 0 }
+        precondition(engine.piles[101] == nil && !keyboardSpills.isEmpty &&
+                     keyboardSpills.allSatisfy { $0.pos.y >= minimizeFrame.maxY - 2 * S },
+                     "keyboard minimize should spill from the last stable window top")
+        print("window minimize: Space preserved snow, titlebar and keyboard spills started at the original window top, restore started empty")
+
         print("showcase: \(frameNo) frames -> \(outDir)")
     }
-
-    // MARK: - drawing the virtual desktop
 
     static func render(_ e: Engine, _ fake: FakeWindows, _ t: CFTimeInterval, scale: CGFloat, crop: CGRect? = nil, path: String) {
         let area = crop ?? CGRect(origin: .zero, size: size)
@@ -509,10 +560,9 @@ enum Showcase {
         let ns = NSGraphicsContext(cgContext: ctx, flipped: false)
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = ns
         drawWallpaper(ctx)
-        e.overlays[0].backRoot.render(in: ctx)          // falling flakes: behind the windows and the Dock
+        e.overlays[0].backRoot.render(in: ctx)
         for w in fake.list.reversed() where w.visible { drawWindow(ctx, w) }
         drawDock(ctx)
-        // plow beacon blink (the real app does this with a CA animation)
         for p in e.plows { p.layer.sublayers?.last?.opacity = Int(t * 3) % 2 == 0 ? 1 : 0.25 }
         e.overlays[0].root.render(in: ctx)
         drawMenuBar(ctx)
@@ -528,16 +578,13 @@ enum Showcase {
         let grad = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [
             rgb(0.07, 0.10, 0.25), rgb(0.20, 0.24, 0.50), rgb(0.55, 0.60, 0.82)] as CFArray, locations: [0, 0.55, 1])!
         c.drawLinearGradient(grad, start: CGPoint(x: 0, y: size.height), end: CGPoint(x: 0, y: 0), options: [])
-        // stars (fixed pseudo-random)
         var seed: UInt32 = 7
         func rnd() -> CGFloat { seed = seed &* 1664525 &+ 1013904223; return CGFloat(seed >> 8) / CGFloat(1 << 24) }
         for _ in 0..<140 {
             let x = rnd() * size.width, y = size.height * (0.45 + 0.55 * rnd()), r = 0.5 + rnd() * 1.1
             c.setFillColor(rgb(1, 1, 1, 0.35 + 0.5 * rnd())); c.fillEllipse(in: CGRect(x: x, y: y, width: r, height: r))
         }
-        // moon
         c.setFillColor(rgb(1, 0.97, 0.88, 0.95)); c.fillEllipse(in: CGRect(x: 1220, y: 760, width: 56, height: 56))
-        // mountains with snowy caps
         func mountain(_ pts: [(CGFloat, CGFloat)], _ col: CGColor) {
             c.move(to: CGPoint(x: 0, y: 0))
             for (x, y) in pts { c.addLine(to: CGPoint(x: x, y: y)) }
@@ -567,7 +614,6 @@ enum Showcase {
         c.addPath(shape); c.setFillColor(dark ? rgb(0.13, 0.13, 0.15) : rgb(0.98, 0.98, 0.99)); c.fillPath()
         c.restoreGState()
         c.saveGState(); c.addPath(shape); c.clip()
-        // title bar
         c.setFillColor(dark ? rgb(0.19, 0.19, 0.21) : rgb(0.93, 0.93, 0.95)); c.fill(CGRect(x: f.minX, y: f.maxY - 34, width: f.width, height: 34))
         for (i, col) in [rgb(1, 0.37, 0.34), rgb(1, 0.74, 0.18), rgb(0.16, 0.78, 0.25)].enumerated() {
             c.setFillColor(col); c.fillEllipse(in: CGRect(x: f.minX + 14 + CGFloat(i) * 20, y: f.maxY - 23, width: 12, height: 12))

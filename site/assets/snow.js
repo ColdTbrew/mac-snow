@@ -1,7 +1,3 @@
-/* MacSnow site: canvas snow that piles on [data-pile] elements.
-   - Pauses when the tab is hidden.
-   - 30 fps when idle, full rate only while the page is scrolling (so piles track the DOM).
-   - prefers-reduced-motion: no animation; one still frame, redrawn on scroll/resize. */
 (function () {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const qs = new URLSearchParams(location.search);
@@ -31,10 +27,7 @@
       return { x: rnd() * W, y: top ? -10 - rnd() * 40 : rnd() * H, z,
         r: 0.8 + z * 2.4, vy: (18 + z * 42) * opt.speed, ph: rnd() * 6.28, sw: 8 + rnd() * 18, vx: 0 };
     }
-    // fewer flakes on small screens; ~1 per 9000 px² at density 1
     const target = () => Math.round((W * H) / (W < 700 ? 14000 : 9000) * api.density);
-    // A pile is a height per 3px column across the element's width. When the width
-    // changes (resize, mobile rotation) the old heights are resampled, not dropped.
     function pileOf(el, w) {
       const n = Math.max(2, Math.ceil(w / 3));
       let p = piles.get(el);
@@ -57,23 +50,17 @@
       if (r === undefined) { r = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0; radii.set(el, r); }
       return r;
     }
-    // Shape of the element's top edge at distance d from the nearest side: how far the
-    // rounded corner drops below the flat top. 0 on the flat part, R at the very side.
     function cornerDrop(d, R) {
       if (d >= R) return 0;
       const k = R - d;
       return R - Math.sqrt(Math.max(0, R * R - k * k));
     }
-    // How much of the pile survives at distance d from the side: 0 at the side, eased up
-    // to 1 a little past the corner, so the snow thins out over the rounded corner
-    // instead of overhanging it (same idea as the app's pile ends).
     function envelope(d, R, w) {
       const T = Math.min(w / 3, R + 18 + Math.min(40, w * 0.04));
       if (d >= T) return 1;
       const t = Math.max(0, d - R * 0.35) / (T - R * 0.35);
       return t * t * (3 - 2 * t);
     }
-    // Small fixed bumps so a full pile isn't a flat slab.
     const bump = (i) => 0.84 + 0.1 * Math.sin(i * 0.37) + 0.06 * Math.sin(i * 1.13 + 1.7);
     function frame(now) {
       const dt = reduce ? 0 : Math.min(0.05, (now - last) / 1000); last = now;
@@ -126,8 +113,6 @@
       for (const r of rects) {
         const p = r.p, n = p.length;
         if (dt) for (let i = 1; i < n - 1; i++) { const avg = (p[i - 1] + p[i + 1]) / 2; if (p[i] > avg + 1.2) { const d = (p[i] - avg) * 0.25; p[i] -= d; p[i - 1] += d / 2; p[i + 1] += d / 2; } }
-        // Outline: along the pile's top from the left side to the right side, then back
-        // along the element's own rounded top edge, so nothing is drawn outside its box.
         const xs = [], top = [], base = [];
         for (let i = 0; i <= n; i++) {
           const dx = Math.min(i * 3, r.w);
@@ -145,7 +130,6 @@
         g.addColorStop(0, '#ffffff'); g.addColorStop(1, '#dde6f6');
         ctx.fillStyle = g; ctx.fill();
         ctx.strokeStyle = 'rgba(150,170,215,.55)'; ctx.lineWidth = 1;
-        // thin rim only where there is actually snow, so the bare corners get no outline
         ctx.beginPath();
         for (let i = 1; i < xs.length; i++) {
           if (base[i] - top[i] < 0.6 || base[i - 1] - top[i - 1] < 0.6) continue;
@@ -177,7 +161,6 @@
   }
 
   async function wireDownload() {
-    // Fallback href (releases/latest) stays if the API call fails or is rate-limited.
     try {
       const r = await fetch('https://api.github.com/repos/ColdTbrew/mac-snow/releases/latest');
       if (!r.ok) return;
@@ -185,7 +168,7 @@
       const dmg = (j.assets || []).find((a) => a.name.endsWith('.dmg'));
       if (dmg) document.querySelectorAll('[data-dl]').forEach((a) => (a.href = dmg.browser_download_url));
       if (j.tag_name) document.querySelectorAll('[data-ver]').forEach((v) => (v.textContent = j.tag_name));
-    } catch (e) { /* keep fallback */ }
+    } catch (e) { }
   }
   function progress(el) {
     const r = el.getBoundingClientRect();
