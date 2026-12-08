@@ -160,6 +160,16 @@ enum WindowList {
             exposeActive = expose
             popupFrames = popups
         }
+        // Stage Manager: every strip thumbnail is the app's real (scaled) window, covered by a
+        // WindowManager "Gesture Blocking Overlay" with the exact same bounds. Collect those
+        // bounds so the thumbnails don't count as surfaces.
+        var stageThumbs: [CGRect] = []
+        for info in raw where info[kCGWindowOwnerName as String] as? String == "WindowManager" &&
+                              info[kCGWindowLayer as String] as? Int == 0 {
+            if let b = info[kCGWindowBounds as String] as? [String: CGFloat] {
+                stageThumbs.append(CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
+            }
+        }
         for info in raw {
             let layer = info[kCGWindowLayer as String] as? Int ?? -1
             let owner = info[kCGWindowOwnerName as String] as? String
@@ -179,6 +189,9 @@ enum WindowList {
                 popups.append(CGRect(x: x, y: primaryH - y - h, width: w, height: h))
                 continue
             }
+            if layer == 0, stageThumbs.contains(where: {
+                abs($0.minX - x) <= 1 && abs($0.minY - y) <= 1 && abs($0.width - w) <= 1 && abs($0.height - h) <= 1
+            }) { continue }
             guard w >= 80, h >= 50 else { continue }
             let rect = CGRect(x: x, y: primaryH - y - h, width: w, height: h)
             guard layer < 20 else { continue }
