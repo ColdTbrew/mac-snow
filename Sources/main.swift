@@ -160,9 +160,6 @@ enum WindowList {
             exposeActive = expose
             popupFrames = popups
         }
-        // Stage Manager: every strip thumbnail is the app's real (scaled) window, covered by a
-        // WindowManager "Gesture Blocking Overlay" with the exact same bounds. Collect those
-        // bounds so the thumbnails don't count as surfaces.
         var stageThumbs: [CGRect] = []
         for info in raw where info[kCGWindowOwnerName as String] as? String == "WindowManager" &&
                               info[kCGWindowLayer as String] as? Int == 0 {
@@ -252,11 +249,22 @@ private final class AXWindowWatcher {
     }()
 
     private(set) var pid: pid_t = 0
-    private var observer: AXObserver?
-    private var appElement: AXUIElement?
+    private final class Subscription {
+        let observer: AXObserver
+        let app: AXUIElement
+        var registered: [String] = []
+
+        init(observer: AXObserver, pid: pid_t) {
+            self.observer = observer
+            app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.5)
+        }
+    }
+
+    private let registrationQueue = DispatchQueue(label: "MacSnow.windowNotifications", qos: .userInitiated)
+    private var subscription: Subscription?
     private let onWindowChange: (() -> Void)?
     private let onEvent: (CGWindowID?, CGRect?, Bool) -> Void
-    private var registered: [String] = []
 
     init(onWindowChange: (() -> Void)? = nil, onEvent: @escaping (CGWindowID?, CGRect?, Bool) -> Void) {
         self.onWindowChange = onWindowChange
@@ -270,7 +278,7 @@ private final class AXWindowWatcher {
             detach()
             return
         }
-        if pid == newPid, observer != nil { return }
+        if pid == newPid, subscription != nil { return }
         detach()
         var obs: AXObserver?
         let callback: AXObserverCallback = { _, element, notification, refcon in
@@ -283,32 +291,37 @@ private final class AXWindowWatcher {
             }
         }
         guard AXObserverCreate(newPid, callback, &obs) == .success, let obs else { return }
-        let app = AXUIElementCreateApplication(newPid)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let next = Subscription(observer: obs, pid: newPid)
+        subscription = next
+        pid = newPid
         var events = [kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification]
         if onWindowChange != nil { events += [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification] }
-        registered = events.filter {
-            let event = AXObserverAddNotification(obs, app, $0 as CFString, refcon)
-            return event == .success || event == .notificationAlreadyRegistered
+        registrationQueue.async { [weak self, events] in
+            guard let self else { return }
+            let refcon = Unmanaged.passUnretained(self).toOpaque()
+            for name in events {
+                let status = AXObserverAddNotification(next.observer, next.app, name as CFString, refcon)
+                if status == .success || status == .notificationAlreadyRegistered { next.registered.append(name) }
+                if status == .cannotComplete { break }
+            }
+            DispatchQueue.main.async { [self] in
+                guard self.subscription === next else { return }
+                guard !next.registered.isEmpty else { self.detach(); return }
+                CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(next.observer), .commonModes)
+            }
         }
-        guard !registered.isEmpty else { return }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
-        pid = newPid
-        observer = obs
-        appElement = app
     }
 
     func detach() {
-        if let obs = observer {
-            if let app = appElement {
-                for event in registered { AXObserverRemoveNotification(obs, app, event as CFString) }
-            }
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .commonModes)
-        }
-        observer = nil
-        appElement = nil
-        registered.removeAll()
+        guard let old = subscription else { return }
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(old.observer), .commonModes)
+        subscription = nil
         pid = 0
+        registrationQueue.async {
+            for name in old.registered {
+                AXObserverRemoveNotification(old.observer, old.app, name as CFString)
+            }
+        }
     }
 
     private func handle(element: AXUIElement, miniaturized: Bool) {
@@ -321,6 +334,7 @@ private final class AXWindowWatcher {
     }
 
     private func axFrame(of element: AXUIElement) -> CGRect? {
+        AXUIElementSetMessagingTimeout(element, 0.025)
         var posVal: CFTypeRef?, sizeVal: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &posVal) == .success,
               AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeVal) == .success,
@@ -339,6 +353,7 @@ enum DockGeometry {
     private static var spans: [CGDirectDisplayID: (CGFloat, CGFloat, CGFloat)] = [:]
     private static var axFrame: CGRect?
     private static var lastCheck: CFTimeInterval = -.infinity
+    private static var measuring = false
     static var debugAXFrame: CGRect? { axFrame }
 
     static func invalidate() { lastCheck = -.infinity }
@@ -358,18 +373,42 @@ enum DockGeometry {
     }
 
     private static func refresh() {
-        spans.removeAll(keepingCapacity: true)
-        axFrame = nil
+        let screens = NSScreen.screens
         let dock = UserDefaults(suiteName: "com.apple.dock")
         guard !(dock?.bool(forKey: "autohide") ?? false),
-              (dock?.string(forKey: "orientation") ?? "bottom") == "bottom" else { return }
-        let screens = NSScreen.screens
-        let candidates = screens.map { (screen: $0, frame: $0.frame, visible: $0.visibleFrame) }
-            .filter { $0.visible.minY > $0.frame.minY }
-        guard !candidates.isEmpty else { return }
+              (dock?.string(forKey: "orientation") ?? "bottom") == "bottom",
+              screens.contains(where: { $0.visibleFrame.minY > $0.frame.minY }) else {
+            spans.removeAll(keepingCapacity: true)
+            axFrame = nil
+            return
+        }
+        if AXIsProcessTrusted() {
+            if !measuring {
+                measuring = true
+                let top = screens.first?.frame.maxY ?? 0
+                let requestedAt = lastCheck
+                DispatchQueue.global(qos: .utility).async {
+                    let measured = accessibilityFrame(primaryTop: top)
+                    DispatchQueue.main.async {
+                        measuring = false
+                        guard requestedAt == lastCheck else { invalidate(); return }
+                        axFrame = measured
+                        applyMeasurement()
+                    }
+                }
+            }
+        } else {
+            axFrame = nil
+        }
+        applyMeasurement()
+    }
 
-        if AXIsProcessTrusted(), let measured = accessibilityFrame(primaryTop: screens.first?.frame.maxY ?? 0) {
-            axFrame = measured
+    private static func applyMeasurement() {
+        spans.removeAll(keepingCapacity: true)
+        let dock = UserDefaults(suiteName: "com.apple.dock")
+        let candidates = NSScreen.screens.map { (screen: $0, frame: $0.frame, visible: $0.visibleFrame) }
+            .filter { $0.visible.minY > $0.frame.minY }
+        if let measured = axFrame {
             for (screen, frame, visible) in candidates {
                 if let id = displayID(screen), let span = measuredSpan(measured, screen: frame, visible: visible) {
                     spans[id] = span
@@ -387,6 +426,7 @@ enum DockGeometry {
     private static func accessibilityFrame(primaryTop: CGFloat) -> CGRect? {
         guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.25)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
               let children = value as? [AXUIElement] else { return nil }
@@ -1954,8 +1994,28 @@ final class Engine {
             let present = Set(list.lazy.map(\.id))
             minimizingWindows = minimizingWindows.filter { $0.value > now && present.contains($0.key) }
         }
-        for w in list where w.surface && minimizingWindows[w.id] == nil {
+        for i in list.indices {
+            let w = list[i]
+            guard w.surface, minimizingWindows[w.id] == nil else { continue }
             let frame = w.frame
+            if let stable = preMinimizeSnapshots[w.id], drag?.confirmed != true,
+               frame.width < stable.frame.width, frame.height < stable.frame.height,
+               frame.maxY < stable.frame.maxY {
+                let click = titlebarClick(for: w.id, at: now)
+                let threshold: CGFloat = click == nil ? 0.75 : 0.9
+                if !mouseIsDown, frame.width < stable.frame.width * threshold,
+                   frame.height < stable.frame.height * threshold, stable.frame.maxY - frame.maxY > 20,
+                   frame.midY < stable.frame.minY,
+                   overlays.contains(where: { $0.frame.contains(frame.origin) && frame.minY < $0.frame.minY + $0.frame.height * 0.25 && $0.frame.intersects(stable.frame) }) {
+                    minimizingWindows[w.id] = now + 1.2
+                    continue
+                }
+                if click != nil {
+                    list[i] = w.moved(to: stable.frame)
+                    continue
+                }
+                if !mouseIsDown, surfaces[UInt64(w.id)]?.width != frame.width { continue }
+            }
             if preMinimizeSnapshots[w.id]?.frame != frame || preMinimizeSnapshots[w.id]?.surface.z != w.z {
                 let surface = Surface(key: UInt64(w.id), minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
                 preMinimizeSnapshots[w.id] = (frame, surface)
@@ -2158,6 +2218,8 @@ final class Engine {
     func refreshDragged() {
         guard let d = downWin, let f = windowSource.frame(of: d.id) else { return }
         guard let i = wins.firstIndex(where: { $0.id == d.id }), wins[i].frame != f else { return }
+        if let click = downTitlebarClick, click.id == d.id, !pointerDragged,
+           f.width < click.frame.width && f.height < click.frame.height { return }
         var list = wins
         list[i] = list[i].moved(to: f)
         applyWins(list)
@@ -2204,6 +2266,9 @@ final class Engine {
                 if let old = previous[k], !removed.isEmpty { spillSnow(removed, from: old) }
             }
             let now = clock()
+            if previous.keys.contains(where: { s[$0] == nil }) {
+                continueFallingPastRemovedSurfaces(now: now)
+            }
             if !paused, !expose, now - lastSpaceSwitch >= 0.8, now - lastAppHide >= 0.8 {
                 let vanished = previous.filter { k, old in
                     old.z >= 0 && s[k] == nil && !list.contains { UInt64($0.id) == k } &&
@@ -2425,6 +2490,53 @@ final class Engine {
         }
     }
 
+    private func continueFallingPastRemovedSurfaces(now: CFTimeInterval) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        for i in flakes.indices {
+            let f = flakes[i]
+            guard let key = f.key, surfaces[key] == nil else { continue }
+            let current: CGPoint
+            if virtualNow == nil, let position = f.layer.presentation()?.position {
+                current = position
+            } else {
+                let fraction = min(1, max(0, (now - f.startAt) / max(0.001, f.arriveAt - 0.12 - f.startAt)))
+                current = CGPoint(x: f.layer.position.x, y: f.fromY + (f.toY - f.fromY) * fraction)
+            }
+            redirectFlake(at: i, from: current, toX: current.x + f.overlay.frame.minX, now: now, wind: false)
+        }
+    }
+
+    private func redirectFlake(at i: Int, from current: CGPoint, toX x: CGFloat, now: CFTimeInterval, wind: Bool) {
+        let f = flakes[i], o = f.overlay
+        let globalY = current.y + o.frame.minY
+        let r = f.layer.bounds.width / 2
+        let surface = landingSurface(at: x, below: globalY, above: o.frame.minY)
+        let lx = surface.map { x - $0.minX } ?? 0
+        let endY = min(globalY, surface.map { $0.top + (piles[$0.key]?.height(at: lx) ?? 0) + r * 0.3 } ?? (o.frame.minY - 2 * r))
+        let speed = (f.fromY - f.toY) / CGFloat(max(0.001, f.arriveAt - 0.12 - f.startAt))
+        let duration = Double(max(0, globalY - endY) / max(1, speed))
+        f.layer.removeAnimation(forKey: "fall"); f.layer.removeAnimation(forKey: "sway")
+        f.layer.position = CGPoint(x: x - o.frame.minX, y: virtualNow == nil ? endY - o.frame.minY : current.y)
+        if virtualNow == nil {
+            let fall = CABasicAnimation(keyPath: "position.y")
+            fall.fromValue = current.y; fall.toValue = endY - o.frame.minY; fall.duration = duration
+            f.layer.add(fall, forKey: "fall")
+            if wind {
+                let push = CABasicAnimation(keyPath: "position.x")
+                push.fromValue = current.x; push.toValue = x - o.frame.minX; push.duration = 0.18
+                push.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                f.layer.add(push, forKey: "wind")
+            } else {
+                f.layer.removeAnimation(forKey: "wind")
+            }
+            addSway(f.layer, duration: duration)
+        }
+        flakes[i] = Flake(overlay: o, layer: f.layer, startAt: now, fromY: current.y, toY: endY - o.frame.minY,
+                          arriveAt: now + duration + 0.12, key: surface?.key, localX: lx, area: f.area)
+        nextFlakeArrival = min(nextFlakeArrival, flakes[i].arriveAt)
+    }
+
     func windGust(at p: CGPoint, velocity: CGPoint) {
         guard Settings.shared.windOn, !paused, !overlays.isEmpty,
               p.x.isFinite, p.y.isFinite, velocity.x.isFinite, velocity.y.isFinite,
@@ -2446,27 +2558,7 @@ final class Engine {
             let distance = hypot(global.x - p.x, global.y - p.y)
             guard distance < radius else { continue }
             let x = global.x + impulse * (1 - distance / radius)
-            let r = f.layer.bounds.width / 2
-            let surface = landingSurface(at: x, below: global.y, above: o.frame.minY)
-            let lx = surface.map { x - $0.minX } ?? 0
-            let endY = surface.map { $0.top + (piles[$0.key]?.height(at: lx) ?? 0) + r * 0.3 } ?? (o.frame.minY - 2 * r)
-            let speed = (f.fromY - f.toY) / CGFloat(max(0.001, f.arriveAt - 0.12 - f.startAt))
-            let duration = Double(max(0, global.y - endY) / max(1, speed))
-            f.layer.removeAnimation(forKey: "fall"); f.layer.removeAnimation(forKey: "sway")
-            f.layer.position = CGPoint(x: x - o.frame.minX, y: virtualNow == nil ? endY - o.frame.minY : current.y)
-            if virtualNow == nil {
-                let fall = CABasicAnimation(keyPath: "position.y")
-                fall.fromValue = current.y; fall.toValue = endY - o.frame.minY; fall.duration = duration
-                f.layer.add(fall, forKey: "fall")
-                let push = CABasicAnimation(keyPath: "position.x")
-                push.fromValue = current.x; push.toValue = x - o.frame.minX; push.duration = 0.18
-                push.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                f.layer.add(push, forKey: "wind")
-                addSway(f.layer, duration: duration)
-            }
-            flakes[i] = Flake(overlay: o, layer: f.layer, startAt: now, fromY: current.y, toY: endY - o.frame.minY,
-                              arriveAt: now + duration + 0.12, key: surface?.key, localX: lx, area: f.area)
-            nextFlakeArrival = min(nextFlakeArrival, flakes[i].arriveAt)
+            redirectFlake(at: i, from: current, toX: x, now: now, wind: true)
             pushed += 1; windPushed += 1
         }
         if now - lastDust >= 0.1, abs(velocity.x) > 300,

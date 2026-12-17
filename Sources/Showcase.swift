@@ -74,6 +74,31 @@ enum Showcase {
             render(engine, fake, t, scale: scale, crop: crop, path: "\(outDir)/\(name).png")
         }
 
+        do {
+            let probe = Engine()
+            probe.virtualNow = 0
+            probe.overlays = [ov]
+            probe.windowSource = fake
+            probe.dockSource = { _ in nil }
+            probe.refreshGeometry()
+            let layer = CALayer()
+            layer.position = CGPoint(x: 900, y: 770)
+            ov.flakeRoot.addSublayer(layer)
+            probe.flakes.append(Flake(overlay: ov, layer: layer, startAt: 0, fromY: 770, toY: 710,
+                                      arriveAt: 1.12, key: 2, localX: 210, area: 1))
+            probe.virtualNow = 0.5
+            probe.updateFlakes(dt: 0, now: 0.5)
+            fake.list[1].visible = false
+            probe.refreshGeometryAndDraw()
+            precondition(probe.flakes.first?.key == nil && abs(layer.position.y - 740) < 0.01)
+            fake.list[1].visible = true
+            probe.refreshGeometryAndDraw()
+            probe.updateFlakes(dt: 0, now: 1.5)
+            precondition(abs(layer.position.y - 680) < 0.01, "snow must continue past the old window edge at the same speed")
+            probe.dropAllFlakes()
+            print("window transition: continuous snowfall")
+        }
+
         engine.demoBoost = 10
         step(30 * 30)
         engine.demoBoost = 3
