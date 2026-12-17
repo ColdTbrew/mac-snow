@@ -1272,7 +1272,7 @@ struct Spill {
 }
 
 struct WaterDrop {
-    enum Kind { case drop, splash, iceShard }
+    enum Kind { case splash, iceShard }
     let kind: Kind
     let layer: CALayer
     var pos: CGPoint
@@ -1391,6 +1391,9 @@ struct MeltDrop {
     var vy: CGFloat
     var width: CGFloat
     var cling: CGFloat
+    let formationTime: CGFloat
+    var flightTime: CGFloat = 0
+    let anchor: CGPoint?
     let source: UInt64
     let fromDock: Bool
     let isSplash: Bool
@@ -2422,6 +2425,7 @@ final class Engine {
             refreshGeometry()
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
+        updateMeltDrops(dt: dt)
         if virtualNow == nil, !paused, now - lastMelt >= 2 {
             let elapsed = now - lastMelt; lastMelt = now
             meltStep(seconds: elapsed)
@@ -2768,6 +2772,13 @@ final class Engine {
         let site = pile.icicles[index]
         guard site.length >= 2 * S else { return }
         let length = site.length
+        for i in meltDrops.indices where meltDrops[i].source == key && meltDrops[i].cling > 0 {
+            guard let anchor = meltDrops[i].anchor, abs(anchor.x - site.x) < 3 * S,
+                  abs(anchor.y + length) < 2 * S else { continue }
+            meltDrops[i].cling = 0
+            meltDrops[i].vx += vx * 0.15
+            meltDrops[i].layer.contents = CampfireAssets.splashImage
+        }
         pile.icicles[index].length = 0
         pile.icicleDirty = true; pileDirty = true
         lastPileDraw = -.infinity
@@ -2775,7 +2786,7 @@ final class Engine {
         CATransaction.begin(); CATransaction.setDisableActions(true)
         spawnIceShard(on: surf, site: site, length: length, vx: vx, vy: vy)
         let breakPt = CGPoint(x: surf.minX + site.x, y: surf.top - min(2 * S, length * 0.15))
-        spawnWaterSplash(at: breakPt, count: Int.random(in: 2...3), icy: true, source: key, baseVx: vx * 0.35)
+        spawnIceFragments(at: breakPt, count: Int.random(in: 2...3), source: key, baseVx: vx * 0.35)
         CATransaction.commit()
         updateRate()
     }
@@ -3056,28 +3067,7 @@ final class Engine {
     }
 
     func spawnWaterDrop(at pos: CGPoint, source: UInt64) {
-        guard waterDrops.count < 140, !overlays.isEmpty else { return }
-        let r = CGFloat.random(in: 1.35...1.85) * S
-        let h = r * 2.7
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: r, y: h))
-        path.addQuadCurve(to: CGPoint(x: 2 * r, y: r), control: CGPoint(x: 1.95 * r, y: h * 0.52))
-        path.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: 2 * r, y: 0))
-        path.addQuadCurve(to: CGPoint(x: 0, y: r), control: CGPoint(x: 0, y: 0))
-        path.addQuadCurve(to: CGPoint(x: r, y: h), control: CGPoint(x: 0.05 * r, y: h * 0.52))
-        path.closeSubpath()
-        let layer = CAShapeLayer()
-        layer.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: h)
-        layer.path = path
-        layer.fillColor = CGColor(srgbRed: 150 / 255, green: 215 / 255, blue: 1, alpha: 0.85)
-        layer.strokeColor = CGColor(srgbRed: 215 / 255, green: 240 / 255, blue: 1, alpha: 0.7)
-        layer.lineWidth = 0.4
-        layer.contentsScale = 2
-        let o = overlays[overlayIndex(for: pos)]
-        layer.position = o.local(pos)
-        o.actors.addSublayer(layer)
-        waterDrops.append(WaterDrop(kind: .drop, layer: layer, pos: pos,
-                                    vx: .random(in: -4...4) * S, vy: -10 * S, source: source))
+        spawnMeltDrop(at: pos, source: source, fromDock: false, cling: .random(in: 0.42...0.95))
     }
 
     func spawnIceShard(on surf: Surface, site: Icicle, length: CGFloat, vx: CGFloat = 0, vy: CGFloat = 0) {
@@ -3109,27 +3099,23 @@ final class Engine {
                                     spin: spin, source: surf.key))
     }
 
-    func spawnWaterSplash(at pos: CGPoint, count: Int, icy: Bool, source: UInt64, baseVx: CGFloat = 0) {
+    func spawnIceFragments(at pos: CGPoint, count: Int, source: UInt64, baseVx: CGFloat = 0) {
         guard !overlays.isEmpty else { return }
         for _ in 0..<count {
             guard waterDrops.count < 140 else { break }
             let layer = CALayer()
-            let r = (icy ? CGFloat.random(in: 0.85...1.6) : CGFloat.random(in: 0.75...1.3)) * S
+            let r = CGFloat.random(in: 0.85...1.6) * S
             layer.bounds = CGRect(x: 0, y: 0, width: 2 * r, height: 2 * r)
             layer.cornerRadius = r
-            if icy {
-                layer.backgroundColor = CGColor(srgbRed: 235 / 255, green: 247 / 255, blue: 1, alpha: 0.96)
-                layer.borderColor = CGColor(srgbRed: 175 / 255, green: 225 / 255, blue: 1, alpha: 0.85)
-                layer.borderWidth = 0.4
-            } else {
-                layer.backgroundColor = CGColor(srgbRed: 170 / 255, green: 225 / 255, blue: 1, alpha: 0.92)
-            }
+            layer.backgroundColor = CGColor(srgbRed: 235 / 255, green: 247 / 255, blue: 1, alpha: 0.96)
+            layer.borderColor = CGColor(srgbRed: 175 / 255, green: 225 / 255, blue: 1, alpha: 0.85)
+            layer.borderWidth = 0.4
             let o = overlays[overlayIndex(for: pos)]
             layer.position = o.local(pos)
             o.actors.addSublayer(layer)
             let ttl = CGFloat.random(in: 0.22...0.38)
-            let vx = baseVx + (icy ? CGFloat.random(in: -135...135) : CGFloat.random(in: -75...75)) * S
-            let vy = (icy ? CGFloat.random(in: 65...175) : CGFloat.random(in: 55...135)) * S
+            let vx = baseVx + CGFloat.random(in: -135...135) * S
+            let vy = CGFloat.random(in: 65...175) * S
             waterDrops.append(WaterDrop(kind: .splash, layer: layer, pos: pos, vx: vx, vy: vy,
                                         source: source, ttl: ttl, maxTtl: ttl))
         }
@@ -3139,10 +3125,10 @@ final class Engine {
         guard !waterDrops.isEmpty else { return }
         let bottom = (overlays.map { $0.frame.minY }.min() ?? 0) - 20 * S
         var kept: [WaterDrop] = []
-        var pendingSplashes: [(pos: CGPoint, count: Int, icy: Bool, source: UInt64, baseVx: CGFloat)] = []
+        var pendingSplashes: [(pos: CGPoint, count: Int, source: UInt64, baseVx: CGFloat)] = []
         for var d in waterDrops {
             let oldY = d.pos.y
-            let g: CGFloat = d.kind == .iceShard ? 1100 * S : (d.kind == .drop ? 900 * S : 780 * S)
+            let g: CGFloat = d.kind == .iceShard ? 1100 * S : 780 * S
             d.vy -= g * dt
             d.pos.y += d.vy * dt
             d.pos.x += d.vx * dt
@@ -3155,11 +3141,7 @@ final class Engine {
                let s = landingSurface(at: d.pos.x, below: oldY, above: d.pos.y, excluding: d.source) {
                 landed = true
                 let hitPos = CGPoint(x: d.pos.x, y: s.top + 1 * S)
-                if d.kind == .drop {
-                    pendingSplashes.append((pos: hitPos, count: Int.random(in: 3...4), icy: false, source: s.key, baseVx: d.vx * 0.2))
-                } else {
-                    pendingSplashes.append((pos: hitPos, count: Int.random(in: 4...6), icy: true, source: s.key, baseVx: d.vx * 0.25))
-                }
+                pendingSplashes.append((pos: hitPos, count: Int.random(in: 4...6), source: s.key, baseVx: d.vx * 0.25))
             }
             if d.kind == .splash {
                 d.ttl -= dt
@@ -3177,7 +3159,7 @@ final class Engine {
         }
         waterDrops = kept
         for sp in pendingSplashes {
-            spawnWaterSplash(at: sp.pos, count: sp.count, icy: sp.icy, source: sp.source, baseVx: sp.baseVx)
+            spawnIceFragments(at: sp.pos, count: sp.count, source: sp.source, baseVx: sp.baseVx)
         }
     }
 
@@ -4021,7 +4003,6 @@ final class Engine {
 
     func updateCampfire(dt: CGFloat, now: CFTimeInterval) {
         updateCampfireSparks(dt: dt)
-        updateMeltDrops(dt: dt)
         updateCampfireSteams(dt: dt)
 
         campfireMelting = false
@@ -4231,90 +4212,138 @@ final class Engine {
     }
 
     func spawnMeltDrop(at pos: CGPoint, source: UInt64, fromDock: Bool, cling: CGFloat) {
-        guard !overlays.isEmpty, meltDrops.count < 45 else { return }
-        let layer = meltDropLayer(splash: false)
-        let w = CGFloat.random(in: 2.0...3.1) * S
-        let h = w * 1.35
-        layer.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        guard !overlays.isEmpty else { return }
+        let anchor = surfaces[source].map { CGPoint(x: pos.x - $0.minX, y: pos.y - $0.top) }
+        let w = CGFloat.random(in: 3.0...4.3) * S
+        if let anchor, let i = meltDrops.lastIndex(where: {
+            guard $0.source == source, $0.cling > 0, let other = $0.anchor else { return false }
+            return abs(anchor.x - other.x) < 3 * S && abs(anchor.y - other.y) < 2 * S
+        }) {
+            let old = meltDrops[i].width
+            meltDrops[i].width = min(5.2 * S, cbrt(old * old * old + w * w * w))
+            meltDrops[i].cling *= 0.6
+            return
+        }
+        guard meltDrops.count < 45 else { return }
+        let layer = meltDropLayer(splash: cling <= 0)
+        let h = w * 0.35
+        layer.bounds = CGRect(x: 0, y: 0, width: h, height: h)
         let o = overlays[overlayIndex(for: pos)]
         o.actors.addSublayer(layer)
         layer.position = o.local(pos)
         meltDrops.append(MeltDrop(
             layer: layer, pos: pos,
-            vx: .random(in: -10...10) * S,
-            vy: .random(in: -18 ... -6) * S,
-            width: w, cling: cling,
+            vx: .random(in: -5...5) * S, vy: 0,
+            width: w, cling: cling, formationTime: cling,
+            anchor: anchor,
             source: source, fromDock: fromDock,
             isSplash: false, ttl: .infinity, maxTTL: 1
         ))
     }
 
-    func spawnWaterSplash(at pos: CGPoint, count: Int) {
+    func spawnWaterSplash(at pos: CGPoint, count: Int, speed: CGFloat = 80) {
         guard !overlays.isEmpty else { return }
-        for _ in 0..<count {
+        let sign: CGFloat = Bool.random() ? 1 : -1
+        for i in 0..<count {
             guard meltDrops.count < 55 else { break }
             let layer = meltDropLayer(splash: true)
-            let d = CGFloat.random(in: 1.4...2.3) * S
-            layer.bounds = CGRect(x: 0, y: 0, width: d, height: d)
+            let diameter = CGFloat.random(in: 1.2...2.2) * S
+            layer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
             let o = overlays[overlayIndex(for: pos)]
             o.actors.addSublayer(layer)
             layer.position = o.local(pos)
-            let ttl = CGFloat.random(in: 0.18...0.32)
+            let vy = speed * CGFloat.random(in: 0.55...1.1) * S
+            let ttl = 2 * vy / (880 * S)
             meltDrops.append(MeltDrop(
                 layer: layer, pos: pos,
-                vx: .random(in: -62...62) * S,
-                vy: .random(in: 40...95) * S,
-                width: d, cling: 0,
-                source: 0, fromDock: true,
-                isSplash: true, ttl: ttl, maxTTL: ttl
+                vx: (i.isMultiple(of: 2) ? sign : -sign) * speed * CGFloat.random(in: 0.45...1.15) * S,
+                vy: vy, width: diameter, cling: 0, formationTime: 0, anchor: nil,
+                source: 0, fromDock: true, isSplash: true, ttl: ttl, maxTTL: ttl
             ))
         }
     }
 
+    private func waterImpact(from start: CGPoint, to end: CGPoint, excluding source: UInt64) -> (CGPoint, CGFloat)? {
+        guard end.y < start.y else { return nil }
+        var first: (CGPoint, CGFloat)?
+        for surface in orderedSurfaces where surface.key != source && surface.top < start.y {
+            if surface.top + Pile.maxH < end.y { break }
+            let x = min(surface.maxX, max(surface.minX, end.x))
+            let snow = piles[surface.key]?.height(at: x - surface.minX) ?? 0
+            let y = surface.top + snow
+            guard y >= end.y, y > (first?.0.y ?? -.infinity) else { continue }
+            let t = max(0, (start.y - y) / (start.y - end.y))
+            let hitX = start.x + (end.x - start.x) * t
+            guard hitX >= surface.minX, hitX <= surface.maxX, isVisible(surface.key, hitX) else { continue }
+            first = (CGPoint(x: hitX, y: min(start.y, y)), snow)
+        }
+        return first
+    }
+
     func updateMeltDrops(dt: CGFloat) {
-        guard !meltDrops.isEmpty else { return }
+        guard !meltDrops.isEmpty, dt > 0 else { return }
         let bottom = (overlays.map { $0.frame.minY }.min() ?? 0) - 24 * S
         var kept: [MeltDrop] = []
         kept.reserveCapacity(meltDrops.count)
-        var splashes: [CGPoint] = []
+        var splashes: [(CGPoint, Int, CGFloat)] = []
         for var d in meltDrops {
-            let oldY = d.pos.y
             if d.isSplash {
-                d.vy -= 520 * S * dt
-                d.vx *= 1 - min(1, 2.5 * dt)
-                d.pos.x += d.vx * dt
-                d.pos.y += d.vy * dt
                 d.ttl -= dt
-                d.layer.opacity = Float(max(0, min(1, d.ttl / max(0.05, d.maxTTL * 0.65))))
-                if d.ttl <= 0 || d.pos.y < bottom {
+                if d.ttl <= 0 {
                     recycleMeltDrop(d.layer)
                     continue
-                }
-            } else {
-                if d.cling > 0 {
-                    d.cling -= dt
-                    d.vy = max(-55 * S, d.vy - 95 * S * dt)
-                    d.vx *= 1 - min(1, 5 * dt)
-                } else {
-                    d.vy = max(-540 * S, d.vy - 640 * S * dt)
-                    d.vx *= 1 - min(1, 1.2 * dt)
                 }
                 d.pos.x += d.vx * dt
-                d.pos.y += d.vy * dt
-                let stretch = min(2.2, 1.28 + abs(d.vy) / (250 * S))
-                d.layer.bounds = CGRect(x: 0, y: 0, width: d.width, height: d.width * stretch)
-
-                if !d.fromDock, d.pos.y < oldY,
-                   let target = landingSurface(at: d.pos.x, below: oldY, above: d.pos.y, excluding: d.source) {
-                    let hitY = target.top + (piles[target.key]?.height(at: d.pos.x - target.minX) ?? 0) * 0.45 + 1
-                    splashes.append(CGPoint(x: d.pos.x, y: hitY))
-                    recycleMeltDrop(d.layer)
-                    continue
+                d.pos.y += (d.vy - 440 * S * dt) * dt
+                d.vy -= 880 * S * dt
+                d.layer.opacity = Float(min(1, 2 * d.ttl / d.maxTTL))
+            } else {
+                var flight = dt
+                if d.cling > 0 {
+                    if let anchor = d.anchor, let surface = surfaces[d.source], (0...surface.width).contains(anchor.x) {
+                        let held = min(d.cling, dt)
+                        flight -= held
+                        d.cling -= held
+                        let progress = 1 - d.cling / d.formationTime
+                        let diameter = d.width * cbrt(0.04 + 0.96 * progress)
+                        let stretch = 1.15 + 0.65 * pow(progress, 5)
+                        d.layer.bounds.size = CGSize(width: diameter / sqrt(stretch / 1.3), height: diameter * stretch)
+                        d.pos = CGPoint(x: surface.minX + anchor.x, y: surface.top + anchor.y - diameter * stretch * 0.43)
+                    } else {
+                        d.cling = 0
+                    }
+                    if d.cling == 0 {
+                        d.layer.contents = CampfireAssets.splashImage
+                        d.vy = -12 * S
+                    }
                 }
-                if d.pos.y < bottom {
-                    recycleMeltDrop(d.layer)
-                    continue
+                if d.cling == 0 {
+                    let old = d.pos
+                    let drag: CGFloat = 1.35
+                    let terminal = 820 * S
+                    let decay = exp(-drag * flight)
+                    let integrated = (1 - decay) / drag
+                    d.pos.x += d.vx * integrated
+                    d.pos.y += (d.vy + terminal) * integrated - terminal * flight
+                    d.vx *= decay
+                    d.vy = (d.vy + terminal) * decay - terminal
+                    d.flightTime += flight
+                    let wobble = d.flightTime < 0.35 ? 0.32 * exp(-d.flightTime * 16) * cos(d.flightTime * 42) : 0
+                    let stretch = 1 + wobble + min(0.25, abs(d.vy) / terminal * 0.28)
+                    d.layer.bounds.size = CGSize(width: d.width / sqrt(stretch), height: d.width * stretch)
+                    if !d.fromDock, let (hit, snow) = waterImpact(from: old, to: d.pos, excluding: d.source) {
+                        let energy = min(1, abs(d.vy) / (500 * S)) * (1 - 0.78 * min(1, snow / (5 * S)))
+                        if energy > 0.18 {
+                            splashes.append((hit, energy > 0.7 ? 3 : (energy > 0.4 ? 2 : 1), 30 + 85 * energy))
+                        }
+                        recycleMeltDrop(d.layer)
+                        continue
+                    }
                 }
+            }
+            if d.pos.y < bottom {
+                recycleMeltDrop(d.layer)
+                continue
             }
             let o = overlays[overlayIndex(for: d.pos)]
             if d.layer.superlayer !== o.actors { o.actors.addSublayer(d.layer) }
@@ -4322,8 +4351,8 @@ final class Engine {
             kept.append(d)
         }
         meltDrops = kept
-        for pt in splashes {
-            spawnWaterSplash(at: pt, count: Int.random(in: 1...2))
+        for (point, count, speed) in splashes {
+            spawnWaterSplash(at: point, count: count, speed: speed)
         }
     }
 

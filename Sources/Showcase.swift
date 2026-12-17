@@ -135,6 +135,8 @@ enum Showcase {
             print("Christmas tree: window, edge, neighbor, Dock and cleanup passed")
         }
 
+        verifyMeltwater()
+
         engine.demoBoost = 10
         step(30 * 30)
         engine.demoBoost = 3
@@ -291,7 +293,7 @@ enum Showcase {
             var sawDrip = false
             step(30, record: true) { _ in
                 engine.meltStep(seconds: 20)
-                if engine.waterDrops.contains(where: { $0.kind == .drop }) { sawDrip = true }
+                if engine.meltDrops.contains(where: { !$0.isSplash }) { sawDrip = true }
             }
             precondition(sawDrip, "melting should produce dripping water drops")
             still("still-9-icicles")
@@ -654,6 +656,59 @@ enum Showcase {
         print("Fast application switching: hidden notification overrides stale windows and restores the same snow")
 
         print("showcase: \(frameNo) frames -> \(outDir)")
+    }
+
+    static func verifyMeltwater() {
+        let e = Engine()
+        e.virtualNow = 0
+        e.overlays = [Overlay(virtualFrame: CGRect(origin: .zero, size: size))]
+        e.dockSource = { _ in nil }
+        let source = Win(id: 1, frame: CGRect(x: 100, y: 450, width: 400, height: 200), z: 0, surface: true)
+        let target = Win(id: 2, frame: CGRect(x: 100, y: 100, width: 400, height: 300), z: 1, surface: true)
+        let tip = CGPoint(x: 200, y: 634)
+        e.applyWins([source, target])
+        e.spawnMeltDrop(at: tip, source: 1, fromDock: false, cling: 0.5)
+        e.piles[1]!.icicles = [Icicle(x: 100, cap: 16, girth: 1, lean: 0, length: 16)]
+        e.snapIcicle(on: 1, index: 0)
+        precondition(e.meltDrops[0].cling == 0)
+        e.dropAllFlakes()
+        e.spawnMeltDrop(at: tip, source: 1, fromDock: false, cling: 0.5)
+        let width = e.meltDrops[0].width
+        e.spawnMeltDrop(at: tip, source: 1, fromDock: false, cling: 0.5)
+        precondition(e.meltDrops.count == 1 && e.meltDrops[0].width > width)
+        e.applyWins([source.moved(to: source.frame.offsetBy(dx: 30, dy: 0)), target])
+        e.updateMeltDrops(dt: 0.1)
+        precondition(e.meltDrops[0].pos.x == 230 && e.meltDrops[0].vy == 0)
+        e.updateMeltDrops(dt: 0.25)
+        e.applyWins([source, target])
+        e.updateMeltDrops(dt: 0.05)
+        precondition(e.meltDrops[0].pos.x > 225 && e.meltDrops[0].vy < 0)
+        func fall(_ fps: Int, snow: CGFloat) -> (CGFloat, Int) {
+            e.dropAllFlakes()
+            let pile = e.piles[2]!
+            pile.heights = Array(repeating: snow, count: pile.heights.count)
+            e.spawnMeltDrop(at: tip, source: 1, fromDock: false, cling: 0.2)
+            e.meltDrops[0].width = 4
+            e.meltDrops[0].vx = 0
+            let dt = 1 / CGFloat(fps)
+            for _ in 0..<(fps / 2) { e.updateMeltDrops(dt: dt) }
+            let y = e.meltDrops[0].pos.y
+            for _ in 0..<fps {
+                e.updateMeltDrops(dt: dt)
+                if !e.meltDrops.contains(where: { !$0.isSplash }) { break }
+            }
+            precondition(e.meltDrops.allSatisfy(\.isSplash))
+            let count = e.meltDrops.count
+            for _ in 0..<fps { e.updateMeltDrops(dt: dt) }
+            precondition(e.meltDrops.isEmpty)
+            return (y, count)
+        }
+        let bare = fall(30, snow: 0)
+        let soft = fall(60, snow: 8 * S)
+        let slow = fall(20, snow: 0)
+        precondition(abs(bare.0 - soft.0) < 0.01 && abs(bare.0 - slow.0) < 0.01)
+        precondition(bare.1 > soft.1 && bare.1 == slow.1)
+        print("meltwater: coalescence, moving edge, release, 20/30/60 Hz, snow absorption and recycling passed")
     }
 
     static func render(_ e: Engine, _ fake: FakeWindows, _ t: CFTimeInterval, scale: CGFloat, crop: CGRect? = nil, path: String) {
