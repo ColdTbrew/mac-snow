@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import QuartzCore
+import Metal
 import ApplicationServices
 import IOKit.ps
 import ServiceManagement
@@ -155,13 +156,6 @@ enum WindowList {
     static let snowOverlayLevel = Int(CGWindowLevelForKey(.normalWindow)) + 1
     static var exposeActive = false
     static var popupFrames: [CGRect] = []
-    private static var stageFrames: [CGRect] = []
-    static func isStageThumbnail(at point: CGPoint) -> Bool {
-        guard !stageFrames.isEmpty, let height = NSScreen.screens.first?.frame.height else { return false }
-        let location = CGPoint(x: point.x, y: height - point.y)
-        return stageFrames.contains { $0.contains(location) }
-    }
-
     static let exposeLayers = 18...19
     static func bounds(of info: NSDictionary) -> CGRect? {
         guard let bounds = info[kCGWindowBounds] as? NSDictionary else { return nil }
@@ -190,7 +184,6 @@ enum WindowList {
                               info[kCGWindowLayer] as? Int == 0 {
             if let bounds = bounds(of: info) { stageThumbs.append(bounds) }
         }
-        stageFrames = stageThumbs
         for info in raw {
             let layer = info[kCGWindowLayer] as? Int ?? -1
             guard layer >= 0, layer < 20 || layer == popupLayer else { continue }
@@ -1145,12 +1138,10 @@ final class CampfireVisual {
 final class Overlay {
     let frame: CGRect
     let screen: NSScreen?
-    private(set) var window: NSWindow?
-    private(set) var backWindow: NSWindow?
-    private(set) var root: CALayer
-    private(set) var backRoot: CALayer
-    private var spare: (NSWindow, CALayer)?
-    private var switchingStage = false
+    let window: NSWindow?
+    let backWindow: NSWindow?
+    let root: CALayer
+    let backRoot: CALayer
     let piles = CALayer()
     let actors = CALayer()
     let flakeRoot = CALayer()
@@ -1162,6 +1153,30 @@ final class Overlay {
         for r in [root, backRoot] { r.frame = CGRect(origin: .zero, size: virtualFrame.size) }
         setUpClips(height: virtualFrame.height)
         setFlakesOnTop(Settings.shared.flakesOnTop)
+    }
+
+    private static let overlayQueue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
+
+    private static func installCompositingSurface(in root: CALayer) {
+        guard let queue = overlayQueue else { return }
+        let surface = CAMetalLayer()
+        surface.name = "Stage Manager compositing surface"
+        surface.device = queue.device
+        surface.isOpaque = false
+        surface.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        surface.drawableSize = CGSize(width: 2, height: 2)
+        guard let drawable = surface.nextDrawable(), let command = queue.makeCommandBuffer() else { return }
+        let pass = MTLRenderPassDescriptor()
+        let color = pass.colorAttachments[0]!
+        color.texture = drawable.texture
+        color.loadAction = .clear
+        color.storeAction = .store
+        color.clearColor = MTLClearColorMake(0, 0, 0, 0)
+        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.endEncoding()
+        root.addSublayer(surface)
+        command.present(drawable)
+        command.commit()
     }
 
     static func makeWindow(_ screen: NSScreen, level: Int, behavior: NSWindow.CollectionBehavior) -> (NSWindow, CALayer) {
@@ -1177,6 +1192,7 @@ final class Overlay {
         view.wantsLayer = true
         w.contentView = view
         w.setFrame(screen.frame, display: false)
+        installCompositingSurface(in: view.layer!)
         return (w, view.layer!)
     }
 
@@ -1225,43 +1241,6 @@ final class Overlay {
         let parent = top ? clip : backClip
         if flakeRoot.superlayer !== parent { flakeRoot.removeFromSuperlayer(); parent.insertSublayer(flakeRoot, at: top ? 2 : 0) }
         if top { backWindow?.orderOut(nil) } else { backWindow?.orderFrontRegardless() }
-    }
-
-    func switchStage() {
-        guard let screen, !switchingStage else { return }
-        let onTop = flakeRoot.superlayer === clip
-        guard let current = onTop ? window : backWindow, current.isVisible else { return }
-        switchingStage = true
-        let (next, host) = spare ?? Overlay.makeWindow(screen, level: current.level.rawValue, behavior: current.collectionBehavior)
-        spare = (next, host)
-        next.level = current.level
-        next.collectionBehavior = current.collectionBehavior
-        next.animationBehavior = .none
-        next.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
-            guard let self else { next.orderOut(nil); return }
-            defer { self.switchingStage = false }
-            guard current.isVisible, self.flakeRoot.superlayer === (onTop ? self.clip : self.backClip) else {
-                next.orderOut(nil)
-                return
-            }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            let oldHost = onTop ? self.root : self.backRoot
-            host.speed = oldHost.speed
-            host.addSublayer(onTop ? self.clip : self.backClip)
-            self.spare = (current, oldHost)
-            if onTop {
-                self.window = next
-                self.root = host
-            } else {
-                self.backWindow = next
-                self.backRoot = host
-            }
-            current.animationBehavior = .none
-            current.orderOut(nil)
-            CATransaction.commit()
-        }
     }
 
     var displayID: CGDirectDisplayID? {
@@ -1877,8 +1856,6 @@ final class Engine {
                 }
                 if n == NSWorkspace.didActivateApplicationNotification {
                     if let pid, app?.isHidden == false { self.setApplicationHidden(pid, hidden: false) }
-                    let point = NSEvent.mouseLocation
-                    if WindowList.isStageThumbnail(at: point) { self.scheduleStageSwitch(at: point) }
                     self.refreshDesktopTransition()
                     DispatchQueue.main.async { [weak self] in self?.attachFrontmostWatcher() }
                     return
@@ -2104,18 +2081,6 @@ final class Engine {
     private var lastSpaceSwitch: CFTimeInterval = -.infinity
     private var lastAppHide: CFTimeInterval = -.infinity
     private var hiddenApplications = Set<pid_t>()
-    private var pressedStageThumbnail = false
-    private var lastStageSwitch = -Double.infinity
-    private func scheduleStageSwitch(at point: CGPoint) {
-        guard virtualNow == nil, !paused, !expose, !flakes.isEmpty, clock() - lastStageSwitch > 0.3,
-              let overlay = overlays.first(where: { $0.frame.contains(point) }) else { return }
-        lastStageSwitch = clock()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self, weak overlay] in
-            guard let self, let overlay, !self.paused, !self.expose, !self.isFullscreen(at: point) else { return }
-            overlay.switchStage()
-        }
-    }
-
     private var desktopChecks: [DispatchWorkItem] = []
 
     func setApplicationHidden(_ pid: pid_t, hidden: Bool) {
@@ -4563,9 +4528,7 @@ final class Engine {
         downTitlebarClick = nil
         mouseIsDown = true
         pointerDragged = false
-        let wasThumbnail = WindowList.isStageThumbnail(at: p)
         refreshGeometry()
-        pressedStageThumbnail = !expose && (wasThumbnail || WindowList.isStageThumbnail(at: p))
         if expose || isFullscreen(at: p) { downPoint = nil; downWin = nil; drag = nil; rollCancel(); return }
         downPoint = p
         downTime = clock()
@@ -4740,10 +4703,6 @@ final class Engine {
 
     func mouseUp(at p: CGPoint) {
         mouseIsDown = false
-        if pressedStageThumbnail && !pointerDragged {
-            scheduleStageSwitch(at: p)
-        }
-        pressedStageThumbnail = false
         let titlebarClick = downTitlebarClick
         downTitlebarClick = nil
         defer { downSnowman = nil; downIcicle = nil; updateRate() }
