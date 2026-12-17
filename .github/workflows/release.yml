@@ -12,6 +12,11 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 버전별 릴리스 노트 확인
+        if: github.ref_type == 'tag'
+        run: |
+          NOTES="docs/releases/${GITHUB_REF_NAME#v}.md"
+          grep -q '[^[:space:]]' "$NOTES" || { echo "릴리스 노트가 없습니다: $NOTES"; exit 1; }
       - name: dmgbuild 설치
         run: ./tools/fetch_dmgbuild.sh
       - name: 서명 인증서 가져오기 (시크릿이 없으면 애드혹)
@@ -46,11 +51,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="$GITHUB_REF_NAME"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "MacSnow ${TAG#v}" --notes "자동 빌드 (자체 서명, 공증 안 됨). 설치 방법은 README를 봐 주세요."
-          fi
-          if gh release view "$TAG" --json assets -q '.assets[].name' | grep -q '\.dmg$'; then
-            echo "이미 DMG가 있어서 올리지 않아요"; exit 0
-          fi
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          cat "docs/releases/${TAG#v}.md" > "$NOTES"
+          printf '\n---\n\n자체 서명된 앱으로 Apple 공증을 받지 않았습니다. [설치 방법](https://github.com/ColdTbrew/mac-snow#readme)\n' >> "$NOTES"
           ASSETS=(dist/*.dmg dist/*.zip dist/SHA256SUMS.txt dist/appcast.xml)
-          gh release upload "$TAG" "${ASSETS[@]}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file "$NOTES"
+            if gh release view "$TAG" --json assets -q '.assets[].name' | grep -q '\.dmg$'; then exit 0; fi
+            gh release upload "$TAG" "${ASSETS[@]}"
+          else
+            gh release create "$TAG" --verify-tag --title "MacSnow ${TAG#v}" --notes-file "$NOTES" "${ASSETS[@]}"
+          fi

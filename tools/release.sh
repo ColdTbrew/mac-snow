@@ -43,6 +43,10 @@ if [ -n "${SPARKLE_PRIVATE_ED_KEY:-}" ]; then
   PUB_DATE="$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")"
   ED_SIG="$(printf '%s' "$SPARKLE_PRIVATE_ED_KEY" | "$SPARKLE_DIR/bin/sign_update" --ed-key-file - -p "$ZIP")"
   [ -n "$ED_SIG" ] || { echo "sign_update가 서명을 만들지 못했어요" >&2; exit 1; }
+  NOTES=""
+  if [ -s "docs/releases/$VER.md" ]; then
+    NOTES="$(python3 -c 'from pathlib import Path; from xml.sax.saxutils import escape; import sys; print(escape(Path(sys.argv[1]).read_text().strip()))' "docs/releases/$VER.md")"
+  fi
   cat > dist/appcast.xml <<EOF
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -50,11 +54,12 @@ if [ -n "${SPARKLE_PRIVATE_ED_KEY:-}" ]; then
     <title>MacSnow</title>
     <link>https://github.com/ColdTbrew/mac-snow</link>
     <description>MacSnow updates</description>
-    <language>en</language>
+    <language>ko</language>
     <item>
       <title>MacSnow $VER</title>
       <link>https://github.com/ColdTbrew/mac-snow/releases/tag/v$VER</link>
       <pubDate>$PUB_DATE</pubDate>
+      <description sparkle:descriptionFormat="plain-text">$NOTES</description>
       <sparkle:version>$BUILD</sparkle:version>
       <sparkle:shortVersionString>$VER</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>$MIN_OS</sparkle:minimumSystemVersion>
