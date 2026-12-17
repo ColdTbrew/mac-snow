@@ -1299,10 +1299,13 @@ final class Prop {
     var vx: CGFloat = 0
     var grounded = false
     var thrown = false
-    let decoSide: CGFloat = Bool.random() ? 1 : -1
+    let tree: CALayer?
+    var treeSide: CGFloat
+    var decoSide: CGFloat { tree == nil ? ballSide : -treeSide }
+    private let ballSide: CGFloat = Bool.random() ? 1 : -1
     weak var parent: CALayer?
 
-    init(kind: Kind, scale: CGFloat, withBalls: Bool = false, style: SnowmanStyle? = nil) {
+    init(kind: Kind, scale: CGFloat, withBalls: Bool = false, style: SnowmanStyle? = nil, treeSide: CGFloat? = nil) {
         self.kind = kind; self.scale = scale
         if kind == .snowman {
             let chosen = style ?? SnowmanStyle.random()
@@ -1312,6 +1315,8 @@ final class Prop {
             self.style = nil
             layer = makeBallLayer()
         }
+        self.treeSide = kind == .snowman ? (treeSide ?? (Bool.random() ? (Bool.random() ? 1 : -1) : 0)) : 0
+        tree = self.treeSide == 0 ? nil : ChristmasTree.makeLayer()
         deco = withBalls ? makeSnowballsLayer() : nil
         let k = kind == .snowman ? scale : scale / 20
         layer.setAffineTransform(CGAffineTransform(scaleX: k, y: k))
@@ -1319,7 +1324,7 @@ final class Prop {
     }
     var height: CGFloat { kind == .snowman ? 50 * scale : 2 * scale }
     var halfWidth: CGFloat { kind == .snowman ? 13 * scale : scale }
-    func remove() { layer.removeFromSuperlayer(); deco?.removeFromSuperlayer() }
+    func remove() { layer.removeFromSuperlayer(); deco?.removeFromSuperlayer(); tree?.removeFromSuperlayer(); parent = nil }
 }
 
 final class Plow {
@@ -1540,7 +1545,7 @@ final class Engine {
     static let maxBall: CGFloat = 16 * S
 
     struct SavedPile: Codable { var key: UInt64; var width: Double; var heights: [Float] }
-    struct SavedProp: Codable { var snowman: Bool; var scale: Double; var host: UInt64; var localX: Double; var balls: Bool; var style: SnowmanStyle? = nil }
+    struct SavedProp: Codable { var snowman: Bool; var scale: Double; var host: UInt64; var localX: Double; var balls: Bool; var style: SnowmanStyle? = nil; var treeSide: CGFloat? = nil }
     struct SavedState: Codable { var time: Date; var piles: [SavedPile]; var props: [SavedProp] }
     var lastSave: CFTimeInterval = CACurrentMediaTime()
     static let stateURL: URL = {
@@ -1560,7 +1565,7 @@ final class Engine {
         let pr = props.compactMap { m -> SavedProp? in
             if let c = carry, c.prop === m { return nil }
             guard let h = m.host, m.grounded else { return nil }
-            return SavedProp(snowman: m.kind == .snowman, scale: Double(m.scale), host: h, localX: Double(m.localX), balls: m.deco != nil, style: m.style)
+            return SavedProp(snowman: m.kind == .snowman, scale: Double(m.scale), host: h, localX: Double(m.localX), balls: m.deco != nil, style: m.style, treeSide: m.treeSide)
         }
         if let d = try? JSONEncoder().encode(SavedState(time: Date(), piles: ps, props: pr)) {
             try? d.write(to: Engine.stateURL, options: .atomic)
@@ -1583,7 +1588,7 @@ final class Engine {
         }
         for sp in st.props {
             guard let surf = surfaces[sp.host] else { continue }
-            let m = Prop(kind: sp.snowman ? .snowman : .ball, scale: CGFloat(sp.scale), withBalls: sp.balls, style: sp.style)
+            let m = Prop(kind: sp.snowman ? .snowman : .ball, scale: CGFloat(sp.scale), withBalls: sp.balls, style: sp.style, treeSide: sp.treeSide)
             m.grounded = true
             addProp(m, on: sp.host, atX: surf.minX + CGFloat(sp.localX), fromY: surf.top)
         }
@@ -3424,7 +3429,7 @@ final class Engine {
                     if m.vy <= 0 && m.pos.y <= ground { m.pos.y = ground; m.vy = 0; m.grounded = true }
                 }
             } else if let k = m.host, hostAlive(k) {
-                m.layer.isHidden = true; m.deco?.isHidden = true
+                m.layer.isHidden = true; m.deco?.isHidden = true; m.tree?.isHidden = true
                 continue
             } else {
                 m.host = nil; m.grounded = false
@@ -3538,23 +3543,57 @@ final class Engine {
         guard !overlays.isEmpty else { return }
         let o = overlays[overlayIndex(for: m.pos)]
         if m.parent !== o.actors {
+            if let tree = m.tree { o.actors.addSublayer(tree) }
             if let d = m.deco { o.actors.addSublayer(d) }
             o.actors.addSublayer(m.layer); m.parent = o.actors
         }
         let lp = o.local(m.pos)
         m.layer.position = m.kind == .snowman ? lp : CGPoint(x: lp.x, y: lp.y + m.scale)
-        if let d = m.deco {
-            var by = lp.y
-            if let k = m.host, let s = surfaces[k] { by = s.top - 1 - o.frame.minY + (piles[k]?.height(at: m.localX) ?? 0) * 0.4 }
-            d.position = CGPoint(x: lp.x + (m.decoSide > 0 ? 14 * S : -40 * S), y: by)
-        }
         var hidden = false
         if let k = m.host, let s = surfaces[k], s.z > 0 {
             let probe = CGPoint(x: m.pos.x, y: m.pos.y + min(16 * S, m.height / 2))
             hidden = wins.contains { !$0.coversSnowOverlay && $0.z < s.z && $0.frame.contains(probe) }
         }
         m.layer.isHidden = hidden
-        m.deco?.isHidden = hidden || m.host == nil
+        if let tree = m.tree {
+            tree.isHidden = hidden || !m.grounded || !placeTree(tree, beside: m, on: o)
+        }
+        if let d = m.deco {
+            var by = lp.y
+            if let k = m.host, let s = surfaces[k] { by = s.top - 1 - o.frame.minY + (piles[k]?.height(at: m.localX) ?? 0) * 0.4 }
+            let x = m.localX + (m.decoSide > 0 ? 14 * S : -40 * S)
+            d.position = CGPoint(x: lp.x + x - m.localX, y: by)
+            let fits = m.host.flatMap { surfaces[$0] }.map { x >= 0 && x + 26 * S <= $0.width } ?? false
+            d.isHidden = hidden || m.host == nil || (m.tree != nil && !fits)
+        }
+    }
+
+    private func placeTree(_ tree: CALayer, beside m: Prop, on overlay: Overlay) -> Bool {
+        guard let key = m.host, let surface = surfaces[key] else { return false }
+        let scale = min(m.scale, S * 1.25)
+        let radius = ChristmasTree.size.width * scale / 2
+        let distance = 17 * m.scale + radius + 4 * S
+        for side in [m.treeSide, -m.treeSide] {
+            let x = m.localX + side * distance
+            guard x >= radius, x + radius <= surface.width else { continue }
+            let base = CGPoint(x: surface.minX + x, y: surface.top + (piles[key]?.height(at: x) ?? 0) * 0.4 - 1)
+            let bounds = CGRect(x: base.x - radius, y: base.y, width: 2 * radius, height: ChristmasTree.size.height * scale)
+            guard overlay.frame.contains(bounds), bounds.maxY <= overlay.frame.minY + overlay.clip.frame.maxY,
+                  !wins.contains(where: { $0.z < surface.z && !$0.coversSnowOverlay && $0.frame.intersects(bounds) }) else { continue }
+            let local = overlay.local(base)
+            let rect = bounds.offsetBy(dx: -overlay.frame.minX, dy: -overlay.frame.minY)
+            guard !props.contains(where: { other in
+                guard other !== m, other.host == key else { return false }
+                if abs(other.localX - x) < radius + other.halfWidth + 4 * S { return true }
+                if let neighbor = other.tree, !neighbor.isHidden, neighbor.frame.intersects(rect) { return true }
+                return false
+            }) else { continue }
+            m.treeSide = side
+            if tree.position != local { tree.position = local }
+            if tree.affineTransform().a != scale { tree.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale)) }
+            return true
+        }
+        return false
     }
 
     func prop(at p: CGPoint, ballsOnly: Bool = false) -> Prop? {
@@ -4155,7 +4194,6 @@ final class Engine {
                     let dk = min(S, m.scale)
                     d.setAffineTransform(CGAffineTransform(scaleX: dk, y: dk))
                 }
-                place(m)
                 meltWaterDebt += (m.kind == .snowman ? shrink * 16 * S : shrink * 2.0 * S)
                 if meltWaterDebt >= dropThreshold {
                     meltWaterDebt = min(meltWaterDebt - dropThreshold, dropThreshold)

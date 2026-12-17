@@ -99,6 +99,42 @@ enum Showcase {
             print("window transition: continuous snowfall")
         }
 
+        do {
+            let treeScene = Engine()
+            treeScene.virtualNow = 0
+            treeScene.overlays = [Overlay(virtualFrame: ov.frame)]
+            treeScene.windowSource = fake
+            treeScene.dockSource = engine.dockSource
+            treeScene.refreshGeometry()
+            let man = Prop(kind: .snowman, scale: S, withBalls: true,
+                           style: SnowmanStyle(hat: .santa, scarf: .red), treeSide: 1)
+            man.grounded = true
+            treeScene.piles[2]?.fill()
+            treeScene.addProp(man, on: 2, atX: 920, fromY: 710)
+            treeScene.updateProps(dt: 0)
+            treeScene.redrawPiles()
+            let tree = man.tree!
+            precondition(tree.contents != nil && !tree.isHidden && tree.frame.minX > man.layer.frame.maxX)
+            render(treeScene, fake, 0, scale: 4, crop: CGRect(x: 841, y: 684, width: 190, height: 136),
+                   path: outDir + "/still-christmas-tree.png")
+            man.localX = 536
+            treeScene.updateProps(dt: 0)
+            precondition(man.treeSide == -1 && !tree.isHidden && tree.frame.maxX < man.layer.frame.minX)
+            let neighbor = Prop(kind: .snowman, scale: S, treeSide: 0)
+            neighbor.grounded = true
+            treeScene.addProp(neighbor, on: 2, atX: tree.position.x, fromY: 710)
+            treeScene.updateProps(dt: 0)
+            precondition(tree.isHidden && neighbor.tree == nil)
+            treeScene.removeAllProps()
+            precondition(tree.superlayer == nil)
+            treeScene.addProp(man, on: Engine.dockKey(0), atX: 730, fromY: dockRect.maxY)
+            treeScene.updateProps(dt: 0)
+            precondition(!tree.isHidden && tree.superlayer === treeScene.overlays[0].actors)
+            treeScene.removeDockSnowmen()
+            precondition(tree.superlayer == nil)
+            print("Christmas tree: window, edge, neighbor, Dock and cleanup passed")
+        }
+
         engine.demoBoost = 10
         step(30 * 30)
         engine.demoBoost = 3
@@ -340,7 +376,7 @@ enum Showcase {
             print("snowman styles: \(styles.count) hat variants rendered")
 
             step(25)
-            let target = Prop(kind: .snowman, scale: S, withBalls: false)
+            let target = Prop(kind: .snowman, scale: S, withBalls: false, treeSide: 1)
             target.grounded = true
             engine.addProp(target, on: surf.key, atX: surf.minX + 500, fromY: surf.top)
             let ammo = Prop(kind: .ball, scale: 6 * S)
