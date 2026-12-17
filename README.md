@@ -230,6 +230,7 @@ v0.5.1 유휴 비용 줄이기 전/후 (같은 맥, 화면 잠금 상태에서 `
   ffmpeg -framerate 15 -i showcase-out/frames/f%04d.png \
     -vf "scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" docs/demo.gif
   ```
+- 엔진 처리 시간 비교는 `python3 tools/latency.py`로 실행해요. 기본 기준은 0.6.14이고, 다른 기준은 `python3 tools/latency.py <커밋>`으로 지정해요. 가상 창 24개에서 동작별로 2,000회씩 측정해 중앙값과 95백분위를 마이크로초 단위로 출력해요. 실행 중인 앱과 데스크톱은 그대로 유지되며, WindowServer 응답 시간과 화면에 표시될 때까지의 지연은 포함되지 않아요.
 - 드래그 지연 측정: `--laglog <파일>`로 앱을 띄우고 `build/testwin <파일>` 실행 후 `tools/notify.sh testwin.lagtest`를 보내면 테스트 창이 스스로 움직이며 같은 움직임을 가짜 마우스 신호로 앱에 보내요. `python3 tools/lagstats.py <testwin 로그> <앱 로그>`로 창과 눈 더미 위치 차이를 계산해요. `--legacydrag`는 예전 방식(창 목록 폴링)으로 비교할 때 써요.
 - `tools/testwin.swift`: 테스트용 창. `swiftc tools/testwin.swift -o build/testwin && build/testwin` 후 `tools/notify.sh testwin.move`로 창을 움직여 볼 수 있어요.
 

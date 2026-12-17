@@ -98,6 +98,12 @@ extension WindowProvider {
 }
 
 struct SystemWindows: WindowProvider {
+    private typealias ListWindowIDs = @convention(c) (CGWindowListOption, CGWindowID) -> Unmanaged<CFArray>?
+    private static let listWindowIDs: ListWindowIDs? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreate") else { return nil }
+        return unsafeBitCast(symbol, to: ListWindowIDs.self)
+    }()
+
     private static var allIDsCache: (ids: Set<CGWindowID>, at: CFTimeInterval) = ([], -.infinity)
 
     static func invalidateExistenceCache() { allIDsCache.at = -.infinity }
@@ -108,22 +114,29 @@ struct SystemWindows: WindowProvider {
     func exists(_ id: CGWindowID) -> Bool {
         let now = CACurrentMediaTime()
         if now - SystemWindows.allIDsCache.at >= 2 {
-            let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] ?? []
             var ids = Set<CGWindowID>()
-            ids.reserveCapacity(all.count)
-            for info in all {
-                if let wid = info[kCGWindowNumber as String] as? CGWindowID { ids.insert(wid) }
+            if let all = Self.listWindowIDs?(.optionAll, kCGNullWindowID)?.takeRetainedValue() {
+                let count = CFArrayGetCount(all)
+                ids.reserveCapacity(count)
+                for i in 0..<count {
+                    ids.insert(CGWindowID(truncatingIfNeeded: UInt(bitPattern: CFArrayGetValueAtIndex(all, i))))
+                }
+            } else {
+                let all = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [NSDictionary] ?? []
+                ids.reserveCapacity(all.count)
+                for info in all {
+                    if let wid = info[kCGWindowNumber] as? CGWindowID { ids.insert(wid) }
+                }
             }
             SystemWindows.allIDsCache = (ids, now)
         }
         return SystemWindows.allIDsCache.ids.contains(id)
     }
     func frame(of id: CGWindowID) -> CGRect? {
-        guard let raw = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              let b = raw.first?[kCGWindowBounds as String] as? [String: CGFloat] else { return nil }
+        guard let raw = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [NSDictionary],
+              let info = raw.first, let bounds = WindowList.bounds(of: info) else { return nil }
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
-        let h = b["Height"] ?? 0
-        return CGRect(x: b["X"] ?? 0, y: primaryH - (b["Y"] ?? 0) - h, width: b["Width"] ?? 0, height: h)
+        return CGRect(x: bounds.minX, y: primaryH - bounds.maxY, width: bounds.width, height: bounds.height)
     }
 }
 
@@ -143,8 +156,13 @@ enum WindowList {
     static var exposeActive = false
     static var popupFrames: [CGRect] = []
     static let exposeLayers = 18...19
+    static func bounds(of info: NSDictionary) -> CGRect? {
+        guard let bounds = info[kCGWindowBounds] as? NSDictionary else { return nil }
+        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+    }
+
     static func fetch() -> [Win] {
-        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+        guard let raw = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [NSDictionary] else { return [] }
         let screens = NSScreen.screens
         let primaryH = screens.first?.frame.height ?? 0
         let me = ProcessInfo.processInfo.processIdentifier
@@ -161,27 +179,24 @@ enum WindowList {
             popupFrames = popups
         }
         var stageThumbs: [CGRect] = []
-        for info in raw where info[kCGWindowOwnerName as String] as? String == "WindowManager" &&
-                              info[kCGWindowLayer as String] as? Int == 0 {
-            if let b = info[kCGWindowBounds as String] as? [String: CGFloat] {
-                stageThumbs.append(CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0))
-            }
+        for info in raw where info[kCGWindowOwnerName] as? String == "WindowManager" &&
+                              info[kCGWindowLayer] as? Int == 0 {
+            if let bounds = bounds(of: info) { stageThumbs.append(bounds) }
         }
         for info in raw {
-            let layer = info[kCGWindowLayer as String] as? Int ?? -1
-            let owner = info[kCGWindowOwnerName as String] as? String
+            let layer = info[kCGWindowLayer] as? Int ?? -1
+            guard layer >= 0, layer < 20 || layer == popupLayer else { continue }
+            let owner = info[kCGWindowOwnerName] as? String
             if owner == "WindowManager" || (owner == "Dock" && layer != popupLayer) {
                 if exposeLayers.contains(layer) { expose = true }
                 continue
             }
-            guard layer >= 0, layer <= 1000,
-                  let pid = info[kCGWindowOwnerPID as String] as? Int32, pid != me,
-                  let b = info[kCGWindowBounds as String] as? [String: CGFloat],
-                  let id = info[kCGWindowNumber as String] as? CGWindowID else { continue }
-            let alpha = info[kCGWindowAlpha as String] as? CGFloat ?? 1
+            guard let pid = info[kCGWindowOwnerPID] as? Int32, pid != me,
+                  let b = bounds(of: info) else { continue }
+            let alpha = info[kCGWindowAlpha] as? CGFloat ?? 1
             if alpha < 0.1 { continue }
-            let w = b["Width"] ?? 0, h = b["Height"] ?? 0
-            let x = b["X"] ?? 0, y = b["Y"] ?? 0
+            let w = b.width, h = b.height
+            let x = b.minX, y = b.minY
             if layer == popupLayer, w >= 30, h >= 20, w * h < screenArea * 0.6 {
                 popups.append(CGRect(x: x, y: primaryH - y - h, width: w, height: h))
                 continue
@@ -191,7 +206,7 @@ enum WindowList {
             }) { continue }
             guard w >= 80, h >= 50 else { continue }
             let rect = CGRect(x: x, y: primaryH - y - h, width: w, height: h)
-            guard layer < 20 else { continue }
+            guard layer < 20, let id = info[kCGWindowNumber] as? CGWindowID else { continue }
             if layer > 0 && layer != floatingLayer && layer != quickLookLayer && w * h > screenArea * 0.8 { continue }
             out.append(Win(id: id, frame: rect, z: out.count, surface: layer == 0, pid: pid, level: layer))
         }
@@ -1996,9 +2011,11 @@ final class Engine {
         }
         for i in list.indices {
             let w = list[i]
-            guard w.surface, minimizingWindows[w.id] == nil else { continue }
+            guard w.surface, minimizingWindows.isEmpty || minimizingWindows[w.id] == nil else { continue }
             let frame = w.frame
-            if let stable = preMinimizeSnapshots[w.id], drag?.confirmed != true,
+            let snapshot = preMinimizeSnapshots[w.id]
+            if let snapshot, snapshot.frame == frame, snapshot.surface.z == w.z { continue }
+            if let stable = snapshot, drag?.confirmed != true,
                frame.width < stable.frame.width, frame.height < stable.frame.height,
                frame.maxY < stable.frame.maxY {
                 let click = titlebarClick(for: w.id, at: now)
@@ -2016,10 +2033,8 @@ final class Engine {
                 }
                 if !mouseIsDown, surfaces[UInt64(w.id)]?.width != frame.width { continue }
             }
-            if preMinimizeSnapshots[w.id]?.frame != frame || preMinimizeSnapshots[w.id]?.surface.z != w.z {
-                let surface = Surface(key: UInt64(w.id), minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
-                preMinimizeSnapshots[w.id] = (frame, surface)
-            }
+            let surface = Surface(key: UInt64(w.id), minX: frame.minX, maxX: frame.maxX, top: frame.maxY, z: w.z)
+            preMinimizeSnapshots[w.id] = (frame, surface)
         }
         if !minimizingWindows.isEmpty { list.removeAll { minimizingWindows[$0.id] != nil } }
         applyWins(list)
@@ -2175,7 +2190,18 @@ final class Engine {
             logDraggedFrame(moved)
             let surface = Surface(key: key, minX: f.minX, maxX: f.maxX, top: f.maxY, z: old.z)
             surfaces[key] = surface
-            orderedSurfaces = surfaces.values.sorted { $0.top > $1.top }
+            if let index = orderedSurfaces.firstIndex(where: { $0.key == key }) {
+                var dest = index
+                while dest > 0 && orderedSurfaces[dest - 1].top < surface.top {
+                    orderedSurfaces[dest] = orderedSurfaces[dest - 1]
+                    dest -= 1
+                }
+                while dest + 1 < orderedSurfaces.count && orderedSurfaces[dest + 1].top > surface.top {
+                    orderedSurfaces[dest] = orderedSurfaces[dest + 1]
+                    dest += 1
+                }
+                orderedSurfaces[dest] = surface
+            }
             let meltOn = Settings.shared.meltOn
             for surf in surfaces.values {
                 if surf.key != key {
@@ -2225,6 +2251,9 @@ final class Engine {
         applyWins(list)
     }
 
+    private var lastSurfaceDisplays: [CGRect] = []
+    private var lastSurfaceFullscreen = Set<Int>()
+
     func applyWins(_ list: [Win]) {
         let previousWins = wins
         let windowsChanged = !list.elementsEqual(wins, by: { $0.id == $1.id && $0.frame == $1.frame && $0.z == $1.z && $0.surface == $1.surface && $0.level == $1.level })
@@ -2234,17 +2263,27 @@ final class Engine {
         wins = list
         if lagLog != nil, let id = downWin?.id, let w = list.first(where: { $0.id == id }) { logDraggedFrame(w) }
         var s: [UInt64: Surface] = [:]
+        for (i, o) in overlays.enumerated() where !fullscreenOverlays.contains(i) {
+            if let (a, b, t) = dockSource(o) {
+                s[Engine.dockKey(i)] = Surface(key: Engine.dockKey(i), minX: a, maxX: b, top: t, z: -1)
+            }
+        }
+        if !windowsChanged, lastSurfaceFullscreen == fullscreenOverlays,
+           lastSurfaceDisplays.elementsEqual(overlays, by: { $0 == $1.frame }),
+           overlays.indices.allSatisfy({ s[Engine.dockKey($0)] == surfaces[Engine.dockKey($0)] }) {
+            return
+        }
+        if !lastSurfaceDisplays.elementsEqual(overlays, by: { $0 == $1.frame }) {
+            lastSurfaceDisplays = overlays.map(\.frame)
+        }
+        lastSurfaceFullscreen = fullscreenOverlays
+        s.reserveCapacity(wins.count + overlays.count)
         for w in wins where w.surface {
             if !fullscreenOverlays.isEmpty,
                fullscreenOverlays.contains(overlayIndex(for: CGPoint(x: w.frame.midX, y: w.frame.maxY))) {
                 continue
             }
             s[UInt64(w.id)] = Surface(key: UInt64(w.id), minX: w.frame.minX, maxX: w.frame.maxX, top: w.frame.maxY, z: w.z)
-        }
-        for (i, o) in overlays.enumerated() where !fullscreenOverlays.contains(i) {
-            if let (a, b, t) = dockSource(o) {
-                s[Engine.dockKey(i)] = Surface(key: Engine.dockKey(i), minX: a, maxX: b, top: t, z: -1)
-            }
         }
         let surfacesChanged = s != surfaces
         if windowsChanged || surfacesChanged { updatePileGeometry(s, previousWins: previousWins) }
@@ -2267,6 +2306,8 @@ final class Engine {
             }
             let now = clock()
             if previous.keys.contains(where: { s[$0] == nil }) {
+                let disappearedAt = Date()
+                for key in previous.keys where s[key] == nil { piles[key]?.lastSeen = disappearedAt }
                 continueFallingPastRemovedSurfaces(now: now)
             }
             if !paused, !expose, now - lastSpaceSwitch >= 0.8, now - lastAppHide >= 0.8 {
@@ -2289,8 +2330,6 @@ final class Engine {
             let ids = Set(list.lazy.map(\.id))
             preMinimizeSnapshots = preMinimizeSnapshots.filter { ids.contains($0.key) }
         }
-        let nowDate = Date()
-        for k in surfaces.keys { piles[k]?.lastSeen = nowDate }
     }
 
     private func updatePileGeometry(_ next: [UInt64: Surface], previousWins: [Win]) {
@@ -3147,7 +3186,10 @@ final class Engine {
         let T = isDock ? max(14, 16 * S) : max(R + 4, 16 * S)
         func drop(_ d: CGFloat) -> CGFloat { R <= 0 || d >= R ? 0 : R - (R * R - (R - d) * (R - d)).squareRoot() }
         func smooth(_ t: CGFloat) -> CGFloat { let u = max(0, min(1, t)); return u * u * (3 - 2 * u) }
-        var tops: [CGPoint] = [], bots: [CGPoint] = []
+        let p = CGMutablePath()
+        var previous = CGPoint.zero
+        var bots: [CGPoint] = []
+        bots.reserveCapacity(Int(width / Pile.step) + 32)
         var x: CGFloat = 0
         while true {
             let cx = min(x, width)
@@ -3155,18 +3197,19 @@ final class Engine {
             let taper = smooth(d / T) * (isDock ? 1 : 0.35 + 0.65 * smooth(d / (R * 0.8)))
             let h = pile.height(at: cx) * taper
             let base = surf.top - drop(d)
-            tops.append(CGPoint(x: surf.minX + cx, y: base + h))
-            bots.append(CGPoint(x: surf.minX + cx, y: base - min(1.5, h)))
+            let top = CGPoint(x: surf.minX + cx, y: base + h)
+            let bottom = CGPoint(x: top.x, y: base - min(1.5, h))
+            if bots.isEmpty {
+                p.move(to: bottom)
+            } else {
+                p.addQuadCurve(to: CGPoint(x: (previous.x + top.x) / 2, y: (previous.y + top.y) / 2), control: previous)
+            }
+            previous = top
+            bots.append(bottom)
             if cx >= width { break }
             x += d < T ? 1.5 : Pile.step
         }
-        let p = CGMutablePath()
-        p.move(to: bots[0]); p.addLine(to: tops[0])
-        for i in 1..<tops.count {
-            let a = tops[i - 1], b = tops[i]
-            p.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
-        }
-        p.addLine(to: tops[tops.count - 1])
+        p.addLine(to: previous)
         for b in bots.reversed() { p.addLine(to: b) }
         p.closeSubpath()
         return p
@@ -3178,26 +3221,43 @@ final class Engine {
                       height: Pile.maxH + depth + 16)
     }
 
-    func clipPath(_ surf: Surface) -> CGPath? {
-        guard surf.z > 0 else { return nil }
-        let R = Engine.windowCorner
-        let band = snowBand(surf)
-        var occ: CGPath?
-        for w in wins where !w.coversSnowOverlay && w.z < surf.z && w.frame.intersects(band) {
-            if w.frame.insetBy(dx: R, dy: 0).contains(band) || w.frame.insetBy(dx: 0, dy: R).contains(band) {
-                return CGMutablePath()
+    private func clipPath(in band: CGRect, occluders: [CGRect]) -> CGPath {
+        let r = Engine.windowCorner
+        let result = CGMutablePath()
+        if occluders.allSatisfy({ $0.minY + r <= band.minY && $0.maxY - r >= band.maxY }) {
+            var x = band.minX
+            for rect in occluders.sorted(by: { $0.minX < $1.minX }) {
+                if x < rect.minX {
+                    result.addRect(CGRect(x: x, y: band.minY, width: rect.minX - x, height: band.height))
+                }
+                x = max(x, rect.maxX)
+                if x >= band.maxX { return result }
             }
-            let rr = CGPath(roundedRect: w.frame, cornerWidth: R, cornerHeight: R, transform: nil)
-            occ = occ.map { $0.union(rr) } ?? rr
+            result.addRect(CGRect(x: x, y: band.minY, width: band.maxX - x, height: band.height))
+            return result
         }
-        guard let o = occ else { return nil }
-        return CGPath(rect: band, transform: nil).subtracting(o)
+        let covered = CGMutablePath()
+        for frame in occluders {
+            if frame.insetBy(dx: r, dy: 0).contains(band) || frame.insetBy(dx: 0, dy: r).contains(band) {
+                return result
+            }
+            covered.addRoundedRect(in: frame, cornerWidth: r, cornerHeight: r)
+        }
+        return CGPath(rect: band, transform: nil).subtracting(covered, using: .winding)
     }
 
-    func occluderSignature(_ surf: Surface) -> [CGRect] {
+    private func occluderSignature(_ surf: Surface) -> [CGRect] {
         guard surf.z > 0 else { return [] }
         let band = snowBand(surf)
-        return wins.filter { !$0.coversSnowOverlay && $0.z < surf.z && $0.frame.intersects(band) }.map { $0.frame.offsetBy(dx: -surf.minX, dy: -surf.top) }
+        var frames: [CGRect] = []
+        for w in wins where w.z < surf.z && !w.coversSnowOverlay && w.frame.intersects(band) {
+            let frame = w.frame.offsetBy(dx: -surf.minX, dy: -surf.top)
+            let overlap = frame.intersection(band.offsetBy(dx: -surf.minX, dy: -surf.top))
+            if frames.contains(where: { $0.insetBy(dx: Engine.windowCorner, dy: 0).contains(overlap) ||
+                                        $0.insetBy(dx: 0, dy: Engine.windowCorner).contains(overlap) }) { continue }
+            frames.append(frame)
+        }
+        return frames
     }
 
     func redrawPiles(paths: Bool = true) {
@@ -3226,8 +3286,13 @@ final class Engine {
             if let v = pileViews[k], !v.container.isHidden { v.container.isHidden = true }
             return
         }
-        let view = pileViews[k] ?? PileView()
-        pileViews[k] = view
+        let view: PileView
+        if let existing = pileViews[k] {
+            view = existing
+        } else {
+            view = PileView()
+            pileViews[k] = view
+        }
         let o = overlays[overlayIndex(for: CGPoint(x: surf.minX + surf.width / 2, y: surf.top))]
         if view.container.superlayer !== o.piles { o.piles.addSublayer(view.container) }
         let z = CGFloat(-surf.z)
@@ -3240,9 +3305,10 @@ final class Engine {
             let sig = occluderSignature(surf)
             if widthChanged || sig != view.occSig || view.width < 0 {
                 view.occSig = sig
-                if !sig.isEmpty, let c = clipPath(surf) {
-                    let band = snowBand(surf)
-                    view.mask.frame = band.applying(toLocal)
+                if !sig.isEmpty {
+                    let band = snowBand(surf).applying(toLocal)
+                    let c = clipPath(in: band, occluders: sig)
+                    view.mask.frame = band
                     view.mask.path = c.copy(using: [CGAffineTransform(translationX: -band.minX, y: -band.minY)])
                     view.container.mask = view.mask
                 } else { view.container.mask = nil }
@@ -3250,6 +3316,11 @@ final class Engine {
         }
         let hidden = view.container.mask != nil && view.mask.path?.isEmpty == true
         if view.container.isHidden != hidden { view.container.isHidden = hidden }
+        if hidden {
+            view.needsPath = true
+            view.width = surf.width
+            return
+        }
         if view.icicles.isHidden == meltOn { view.icicles.isHidden = !meltOn }
         if meltOn && (pile.icicleDirty || geometry || widthChanged || view.needsPath) {
             if pile.icicles.contains(where: { $0.length > 0 }) {
@@ -3259,13 +3330,14 @@ final class Engine {
             }
             pile.icicleDirty = false
         }
-        if paths && (pile.dirty || view.needsPath) || widthChanged {
+        if (paths && pile.dirty) || view.needsPath || widthChanged {
             pile.dirty = false; view.needsPath = false; view.width = surf.width
-            guard let gp = pilePath(surf, pile) else { return }
-            view.top.path = gp.copy(using: [toLocal])
-            let under = gp.copy(using: [toLocal.translatedBy(x: 0, y: -1.2 * S)])
-            view.under.path = under
-            view.under.shadowPath = under
+            let local = Surface(key: k, minX: 0, maxX: surf.width, top: 0, z: surf.z)
+            let path = pilePath(local, pile)
+            view.top.path = path
+            view.under.position = CGPoint(x: 0, y: -1.2 * S)
+            view.under.path = path
+            view.under.shadowPath = path
         }
     }
 
@@ -4405,12 +4477,14 @@ final class Engine {
             downTitlebarClick = nil
         }
         if isFullscreen(at: p) && drag == nil && carry == nil && roll == nil { return }
-        if carry != nil { refreshGeometry() }
+        if (carry != nil || roll != nil), clock() - lastGeometryPoll >= 1.0 / 60 {
+            refreshGeometry()
+        }
         defer { carryMove(to: p) }
         if roll != nil {
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            refreshGeometry()
             rollMove(to: p)
+            updateRoll()
             CATransaction.commit()
         }
         guard var d = drag else { return }
