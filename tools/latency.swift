@@ -2,9 +2,21 @@ import AppKit
 import QuartzCore
 
 enum Latency {
+    private struct ExposedWindows: WindowProvider {
+        let windows: FakeWindows
+        let exposeActive = true
+        func fetch() -> [Win] { windows.fetch() }
+        func frame(of id: CGWindowID) -> CGRect? { windows.frame(of: id) }
+    }
+
     static func run() {
         S = 1.15
-        UserDefaults.standard.setVolatileDomain(["snowOn": true, "flakesOnTop": false, "meltOn": true, "campfireOn": false, "autoPlow": false, "snowmenOn": true], forName: UserDefaults.argumentDomain)
+        let scenario = CommandLine.arguments.dropFirst().first { !$0.hasPrefix("--") }
+        let snow = scenario == nil || scenario == "snow" || scenario == "expose"
+        UserDefaults.standard.setVolatileDomain([
+            "snowOn": snow, "intensity": 3, "flakesOnTop": false, "meltOn": scenario == nil,
+            "campfireOn": scenario == "campfire", "autoPlow": false, "snowmenOn": true, "dockSnowmenOn": false
+        ], forName: UserDefaults.argumentDomain)
         let engine = Engine()
         let fake = FakeWindows()
         engine.virtualNow = 0
@@ -24,6 +36,12 @@ enum Latency {
         engine.geometryChanged = false
         engine.pileDirty = false
         CATransaction.flush()
+
+        if let scenario {
+            if scenario == "expose" { engine.windowSource = ExposedWindows(windows: fake) }
+            measureScenario(scenario, engine: engine, snow: snow)
+            return
+        }
 
         func measure(_ name: String, _ work: (Int) -> Void) {
             var samples = [UInt64]()
@@ -73,6 +91,38 @@ enum Latency {
         engine.refreshGeometry()
         precondition(engine.surfaces[Engine.dockKey(0)]?.top == 75)
         if CommandLine.arguments.contains("--verify-masks") { verifyMasks(engine) }
+    }
+
+    static func measureScenario(_ scenario: String, engine: Engine, snow: Bool) {
+        engine.lowPower = false
+        engine.last = 0
+        engine.lastPlow = 0
+        if scenario == "campfire" { engine.updateCampfirePointer(at: CGPoint(x: 960, y: 1020)) }
+        let hz = scenario == "campfire" ? 30 : (snow ? 4 : 2)
+        func advance(_ frames: Range<Int>) {
+            for frame in frames {
+                autoreleasepool {
+                    engine.virtualNow = Double(frame + 1) / Double(hz)
+                    engine.tick()
+                    CATransaction.flush()
+                }
+            }
+        }
+        let warm = 30 * hz
+        advance(0..<warm)
+        precondition(engine.desiredInterval() == 1.0 / Double(hz))
+        precondition(engine.expose == (scenario == "expose"))
+        precondition(engine.overlays[0].clip.opacity == (engine.expose ? 0 : 1))
+        precondition(!engine.flakes.isEmpty == snow && !engine.pileViews.isEmpty)
+        if scenario == "campfire" { precondition(engine.campfireVisual?.root.isHidden == false) }
+        let reads = engine.geometryReads
+        let start = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID)
+        advance(warm..<(warm + 120 * hz))
+        let cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - start
+        var usage = rusage()
+        precondition(getrusage(RUSAGE_SELF, &usage) == 0)
+        precondition(!engine.paused && engine.expose == (scenario == "expose"))
+        print(Double(cpu) / 1e6, Double(usage.ru_maxrss) / 1048576, engine.geometryReads - reads)
     }
 
     static func verifyMasks(_ engine: Engine) {

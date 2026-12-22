@@ -2,6 +2,7 @@
 import argparse
 import math
 import shutil
+import statistics
 import subprocess
 import tempfile
 from pathlib import Path
@@ -34,10 +35,26 @@ def build(folder, ref):
     return binary
 
 
+def measure_scenarios(binaries, rounds):
+    print(f'24 virtual windows, 30 s warmup + 120 s measured, median of {rounds} runs')
+    print('scenario      base_ms    new_ms  base_MiB   new_MiB  base_reads  new_reads')
+    for scenario in ('snow', 'expose', 'piles', 'campfire'):
+        samples = [[], []]
+        for iteration in range(rounds):
+            for side in ((0, 1) if iteration % 2 == 0 else (1, 0)):
+                result = subprocess.check_output([binaries[side], scenario], text=True)
+                cpu, rss, reads = result.split()
+                samples[side].append((float(cpu), float(rss), int(reads)))
+        medians = [statistics.median(row[i] for row in side) for i in range(3) for side in samples]
+        print(f'{scenario:10}', *(f'{x:9.2f}' for x in medians[:4]), *(f'{x:10g}' for x in medians[4:]))
+
+
 def main():
     parser = argparse.ArgumentParser(description='Measure virtual MacSnow engine calls, excluding compositor and display latency.')
     parser.add_argument('baseline', nargs='?', default='59bbe42')
     parser.add_argument('--rounds', type=int, default=4)
+    parser.add_argument('--virtual', action='store_true',
+                        help='Measure CPU time, peak RSS and window reads for virtual scenes')
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error('rounds must be positive')
@@ -45,6 +62,9 @@ def main():
         parser.error('Run ./tools/fetch_sparkle.sh first')
     with tempfile.TemporaryDirectory() as tmp:
         binaries = [build(Path(tmp) / 'baseline', args.baseline), build(Path(tmp) / 'working', None)]
+        if args.virtual:
+            measure_scenarios(binaries, args.rounds)
+            return
         samples = [{}, {}]
         for iteration in range(args.rounds):
             for side in ((0, 1) if iteration % 2 == 0 else (1, 0)):

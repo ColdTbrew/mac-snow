@@ -260,6 +260,7 @@ v0.5.1 유휴 비용 줄이기 전/후 (같은 맥, 화면 잠금 상태에서 `
     -vf "scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" docs/demo.gif
   ```
 - 엔진 처리 시간 비교는 `python3 tools/latency.py`로 실행해요. 기본 기준은 0.6.14이고, 다른 기준은 `python3 tools/latency.py <커밋>`으로 지정해요. 가상 창 24개에서 동작별로 2,000회씩 측정해 중앙값과 95백분위를 마이크로초 단위로 출력해요. 실행 중인 앱과 데스크톱은 그대로 유지되며, WindowServer 응답 시간과 화면에 표시될 때까지의 지연은 포함되지 않아요.
+- 화면이 잠겨 있을 때도 `python3 tools/latency.py main --virtual --rounds 12`로 폭설, Mission Control을 열었다고 가정한 상태, 쌓인 눈만 남은 상태, 모닥불 대기를 비교할 수 있어요. 가상 시간 30초 예열 후 120초 동안의 CPU 시간(ms)과 창 목록 조회 횟수, 프로세스 시작부터의 최대 상주 메모리(MiB)를 회차별로 측정해 중앙값을 출력해요. 가상 화면에서는 엔진이 눈송이 위치를 직접 갱신해요. 실제 Mission Control과 GPU 합성 비용, 실사용 CPU 사용률은 포함되지 않아요.
 - 드래그 지연 측정: `--laglog <파일>`로 앱을 띄우고 `build/testwin <파일>` 실행 후 `tools/notify.sh testwin.lagtest`를 보내면 테스트 창이 스스로 움직이며 같은 움직임을 가짜 마우스 신호로 앱에 보내요. `python3 tools/lagstats.py <testwin 로그> <앱 로그>`로 창과 눈 더미 위치 차이를 계산해요. `--legacydrag`는 예전 방식(창 목록 폴링)으로 비교할 때 써요.
 - `tools/testwin.swift`: 테스트용 창. `swiftc tools/testwin.swift -o build/testwin && build/testwin` 후 `tools/notify.sh testwin.move`로 창을 움직여 볼 수 있어요.
 
