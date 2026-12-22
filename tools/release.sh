@@ -62,6 +62,7 @@ if [ -n "${SPARKLE_PRIVATE_ED_KEY:-}" ]; then
       <description sparkle:descriptionFormat="plain-text">$NOTES</description>
       <sparkle:version>$BUILD</sparkle:version>
       <sparkle:shortVersionString>$VER</sparkle:shortVersionString>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
       <sparkle:minimumSystemVersion>$MIN_OS</sparkle:minimumSystemVersion>
       <enclosure
         url="https://github.com/ColdTbrew/mac-snow/releases/download/v$VER/MacSnow-$VER.zip"

@@ -100,5 +100,23 @@ enum Latency {
         engine.applyWins([host])
         engine.redrawPiles(paths: false)
         precondition(!view.container.isHidden && view.container.mask == nil && !engine.piles[1]!.dirty)
+        let pile = engine.piles[1]!
+        pile.heights = pile.caps
+        pile.dirty = false
+        pile.deposit(at: 150, area: 20)
+        precondition(!pile.dirty)
+        pile.heights = Array(repeating: 0, count: pile.heights.count)
+        pile.dirty = true
+        engine.applyWins([a, host])
+        engine.redrawPiles()
+        precondition(view.container.isHidden)
+        engine.geometryChanged = false
+        pile.fill()
+        engine.redrawPiles()
+        precondition(!view.container.isHidden && view.container.mask != nil && !visible(350, 480))
+        pile.heights[50] = 0
+        pile.dirty = false
+        pile.deposit(at: 150, area: 20)
+        precondition(pile.dirty && pile.heights[50] > 0)
     }
 }
