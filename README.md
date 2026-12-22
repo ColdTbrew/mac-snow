@@ -24,7 +24,7 @@
    ```
    xattr -dr com.apple.quarantine /Applications/MacSnow.app
    ```
-3. 메뉴바에 ❄가 생기면 끝이에요. (macOS 13 이상, Apple Silicon·Intel)
+3. 메뉴바에 ❄가 생기면 끝이에요. (macOS 13 이상, Apple Silicon 전용)
 
 직접 빌드하려면 아래 [설치·실행](#설치실행)을 봐 주세요.
 
@@ -73,7 +73,7 @@
 ## 요구사항
 
 - macOS 13 Ventura 이상 (빌드 최소 타깃 13.0. 실제로 테스트한 환경은 macOS 27.2 / Apple Silicon)
-- Apple Silicon, Intel 모두 지원 (`build.sh`가 유니버설 바이너리를 만들어요. Intel 맥에서 실행해 보지는 않았어요)
+- Apple Silicon Mac (`arm64` 전용)
 - Command Line Tools: 없으면 터미널에서
   ```
   xcode-select --install
@@ -151,9 +151,9 @@ Apple 개발자 ID가 아닌 자체 서명 앱이라(공증 안 됨) 처음 열 
 
 - 눈송이 움직임은 Core Animation이 GPU에서 처리하고, CPU는 눈송이 생성과 착지 처리만 해요.
 - 필요한 만큼만 갱신해요: 평소 눈 내릴 때 초당 4번, 눈사람·제설차·눈 굴리기 애니메이션 중 30번, 마우스를 누르고 있을 때만 60번. 눈을 끄면 창이 움직인 직후 2초 동안 4번, 가만히 있으면 2번, 쌓인 눈도 없으면 1번.
-- 창 위치는 창이 움직인 직후 2초 동안 초당 약 4번, 가만히 있으면 2번 읽고, 앱이 바뀌면 바로 한 번 읽어요. 드래그 중에는 잡은 창만 초당 60번 읽어요.
+- 창 위치는 창이 움직인 직후 2초 동안 초당 약 4번, 가만히 있으면 2번 읽고, 앱이 바뀌면 바로 한 번 읽어요. 모닥불을 켰을 때는 포인터가 움직이거나 클릭한 뒤 2초 동안, 팝업이나 Mission Control이 열린 동안에도 초당 약 4번 확인해요. 드래그 중에는 잡은 창만 초당 60번 읽어요.
 - 쌓인 눈 다듬기(relax)는 높이가 실제로 바뀔 때만 다시 그려요.
-- 눈 더미 모양은 높이가 바뀐 창만 다시 그려요. 창이 움직이면 레이어 위치만 옮겨요.
+- 눈 더미가 꽉 차서 눈송이가 더 내려도 높이가 그대로면 다시 그리지 않아요. 밑면이 수평인 구간은 양 끝점만 연결해요. 창이 움직이면 레이어 위치만 옮겨요.
 - 화면 잠금, 디스플레이 잠자기, 사용자 전환 중에는 완전히 멈춰요.
 - 배터리 절약(기본: 자동)이 켜지면 눈 양과 갱신 횟수를 절반으로 줄이고, 마우스를 누르고 있을 때도 초당 30번만 갱신해요.
 - 마우스 바람은 마우스 이동 이벤트마다 속도만 계산하고, 빠를 때만 초당 최대 15번 바람을 일으켜요. 바람을 끄면 이동 이벤트 감시도 꺼져요.
@@ -260,6 +260,7 @@ v0.5.1 유휴 비용 줄이기 전/후 (같은 맥, 화면 잠금 상태에서 `
     -vf "scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle" docs/demo.gif
   ```
 - 엔진 처리 시간 비교는 `python3 tools/latency.py`로 실행해요. 기본 기준은 0.6.14이고, 다른 기준은 `python3 tools/latency.py <커밋>`으로 지정해요. 가상 창 24개에서 동작별로 2,000회씩 측정해 중앙값과 95백분위를 마이크로초 단위로 출력해요. 실행 중인 앱과 데스크톱은 그대로 유지되며, WindowServer 응답 시간과 화면에 표시될 때까지의 지연은 포함되지 않아요.
+- 화면이 잠겨 있을 때도 `python3 tools/latency.py main --virtual --rounds 12`로 폭설, Mission Control을 열었다고 가정한 상태, 쌓인 눈만 남은 상태, 모닥불 대기를 비교할 수 있어요. 가상 시간 30초 예열 후 120초 동안의 CPU 시간(ms)과 창 목록 조회 횟수, 프로세스 시작부터의 최대 상주 메모리(MiB)를 회차별로 측정해 중앙값을 출력해요. 가상 화면에서는 엔진이 눈송이 위치를 직접 갱신해요. 실제 Mission Control과 GPU 합성 비용, 실사용 CPU 사용률은 포함되지 않아요.
 - 드래그 지연 측정: `--laglog <파일>`로 앱을 띄우고 `build/testwin <파일>` 실행 후 `tools/notify.sh testwin.lagtest`를 보내면 테스트 창이 스스로 움직이며 같은 움직임을 가짜 마우스 신호로 앱에 보내요. `python3 tools/lagstats.py <testwin 로그> <앱 로그>`로 창과 눈 더미 위치 차이를 계산해요. `--legacydrag`는 예전 방식(창 목록 폴링)으로 비교할 때 써요.
 - `tools/testwin.swift`: 테스트용 창. `swiftc tools/testwin.swift -o build/testwin && build/testwin` 후 `tools/notify.sh testwin.move`로 창을 움직여 볼 수 있어요.
 

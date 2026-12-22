@@ -583,9 +583,11 @@ final class Pile {
         for k in -5...5 {
             let i = c + k
             guard i >= 0, i < heights.count else { continue }
-            heights[i] = min(caps[i], heights[i] + amount * Pile.kernel[k + 5])
+            let next = min(caps[i], heights[i] + amount * Pile.kernel[k + 5])
+            if heights[i] == next { continue }
+            heights[i] = next
+            dirty = true
         }
-        dirty = true
     }
     func fill() { for i in heights.indices { heights[i] = caps[i] * CGFloat.random(in: 0.92...1) }; dirty = true }
     func rescale(to width: CGFloat) {
@@ -1471,6 +1473,7 @@ final class Engine {
     var campfireVisual: CampfireVisual?
     var campfirePoint: CGPoint?
     var campfireLastPoint: CGPoint?
+    private var lastCampfireInput: CFTimeInterval = -.infinity
     var campfireVel: CGPoint = .zero
     var campfirePhase: CGFloat = 0
     var campfireFlame: CGFloat = 1
@@ -2445,10 +2448,13 @@ final class Engine {
             }
         } else if tracksPointerInteraction || forceFast {
             if tickCount % 8 == 0 { refreshGeometry() } else { refreshDragged() }
-        } else if Settings.shared.campfireOn && now - lastGeometryPoll >= 0.25 {
-            refreshGeometry()
-        } else if now - lastGeometryPoll >= (now - lastGeometryChange < 2 ? 0.25 : 0.5) && needsWindowPolling {
-            refreshGeometry()
+        } else if now - lastGeometryPoll >= 0.25 {
+            let campfire = Settings.shared.campfireOn
+            let active = now - lastGeometryChange < 2 ||
+                (campfire && (expose || !popupFrames.isEmpty || now - max(lastCampfireInput, downTime) < 2))
+            if (active || now - lastGeometryPoll >= 0.5) && (campfire || needsWindowPolling) {
+                refreshGeometry()
+            }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         updateMeltDrops(dt: dt)
@@ -2498,7 +2504,7 @@ final class Engine {
         }
 
         var want: NSEvent.EventTypeMask = []
-        if Settings.shared.campfireOn { want.insert(.mouseMoved); want.insert(.rightMouseDragged) }
+        if Settings.shared.campfireOn { want.formUnion([.mouseMoved, .rightMouseDragged, .rightMouseDown]) }
         updateWindSampler()
         if want == mouseMoveMask { return }
         if let monitor = mouseMoveMonitor {
@@ -2877,7 +2883,7 @@ final class Engine {
                 if let k = f.key, let pile = piles[k] {
                     pile.deposit(at: f.localX, area: f.area)
                     for _ in 0..<Int(demoBoost) - 1 { pile.deposit(at: f.localX + .random(in: -60...60), area: f.area) }
-                    pileDirty = true
+                    if pile.dirty { pileDirty = true }
                 }
                 recycleFlakeLayer(f.layer)
                 return true
@@ -3202,7 +3208,7 @@ final class Engine {
         let p = CGMutablePath()
         var previous = CGPoint.zero
         var bots: [CGPoint] = []
-        bots.reserveCapacity(Int(width / Pile.step) + 32)
+        bots.reserveCapacity(32)
         var x: CGFloat = 0
         while true {
             let cx = min(x, width)
@@ -3218,7 +3224,11 @@ final class Engine {
                 p.addQuadCurve(to: CGPoint(x: (previous.x + top.x) / 2, y: (previous.y + top.y) / 2), control: previous)
             }
             previous = top
-            bots.append(bottom)
+            if bots.count >= 2, bots[bots.count - 1].y == bottom.y, bots[bots.count - 2].y == bottom.y {
+                bots[bots.count - 1] = bottom
+            } else {
+                bots.append(bottom)
+            }
             if cx >= width { break }
             x += d < T ? 1.5 : Pile.step
         }
@@ -3296,11 +3306,16 @@ final class Engine {
         guard let pile = piles[k], pile.heights.count > 1 else { return }
         let empty = pile.mean <= 0.05 && !pile.icicles.contains { $0.length > 0 }
         if empty {
-            if let v = pileViews[k], !v.container.isHidden { v.container.isHidden = true }
+            if let v = pileViews[k] {
+                if !v.container.isHidden { v.container.isHidden = true }
+                v.width = -1
+            }
             return
         }
         let view: PileView
         if let existing = pileViews[k] {
+            if !geometry, existing.width == surf.width, !existing.needsPath,
+               !(paths && pile.dirty), !(meltOn && pile.icicleDirty) { return }
             view = existing
         } else {
             view = PileView()
@@ -4009,6 +4024,7 @@ final class Engine {
 
     func updateCampfirePointer(at p: CGPoint) {
         guard Settings.shared.campfireOn, p.x.isFinite, p.y.isFinite else { return }
+        lastCampfireInput = clock()
         campfirePoint = p
         guard let o = campfireOverlay(at: p) else {
             campfireVisual?.root.isHidden = true
@@ -4090,6 +4106,7 @@ final class Engine {
 
         let radius = 68 * S
         let dropThreshold = 24.0 * S * S
+        let meltOn = Settings.shared.meltOn
 
         for (key, surf) in surfaces {
             guard p.x >= surf.minX - radius, p.x <= surf.maxX + radius else { continue }
@@ -4136,7 +4153,7 @@ final class Engine {
                 }
             }
 
-            if Settings.shared.meltOn, surf.z >= 0,
+            if meltOn, surf.z >= 0,
                p.y >= surf.top - 40 * S - radius, p.y <= surf.top + radius,
                pile.icicles.contains(where: { $0.length > 0 }) {
                 for i in pile.icicles.indices {

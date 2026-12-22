@@ -65,13 +65,17 @@ enum Showcase {
                 engine.virtualNow = t
                 engine.tick()
                 if record && i % 2 == 0 {
-                    render(engine, fake, t, scale: 0.6, path: String(format: "%@/frames/f%04d.png", outDir, frameNo))
+                    autoreleasepool {
+                        render(engine, fake, t, scale: 0.6, path: String(format: "%@/frames/f%04d.png", outDir, frameNo))
+                    }
                     frameNo += 1
                 }
             }
         }
         func still(_ name: String, scale: CGFloat = 1, crop: CGRect? = nil) {
-            render(engine, fake, t, scale: scale, crop: crop, path: "\(outDir)/\(name).png")
+            autoreleasepool {
+                render(engine, fake, t, scale: scale, crop: crop, path: "\(outDir)/\(name).png")
+            }
         }
 
         do {
@@ -421,6 +425,7 @@ enum Showcase {
             var cfSettings = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
             cfSettings["campfireOn"] = true
             UserDefaults.standard.setVolatileDomain(cfSettings, forName: UserDefaults.argumentDomain)
+            verifyCampfirePolling()
             engine.applySettings()
             let pointer = CAShapeLayer()
             let arrow = CGMutablePath()
@@ -656,6 +661,32 @@ enum Showcase {
         print("Fast application switching: hidden notification overrides stale windows and restores the same snow")
 
         print("showcase: \(frameNo) frames -> \(outDir)")
+    }
+
+    static func verifyCampfirePolling() {
+        let engine = Engine()
+        engine.windowSource = FakeWindows()
+        engine.dockSource = { _ in nil }
+        engine.overlays = [Overlay(virtualFrame: CGRect(origin: .zero, size: size))]
+        engine.virtualNow = 0
+        engine.last = 0
+        engine.refreshGeometry()
+        let point = CGPoint(x: 500, y: 500)
+        engine.updateCampfirePointer(at: point)
+        func reads(start: Int, moving: Bool) -> Int {
+            let before = engine.geometryReads
+            for frame in 1...300 {
+                engine.virtualNow = Double(start + frame) / 30
+                if moving { engine.updateCampfirePointer(at: CGPoint(x: point.x + CGFloat(frame), y: point.y)) }
+                engine.tick()
+            }
+            return engine.geometryReads - before
+        }
+        _ = reads(start: 0, moving: false)
+        let idle = reads(start: 300, moving: false)
+        let active = reads(start: 600, moving: true)
+        print("campfire window reads per 10s: idle=\(idle), moving=\(active)")
+        precondition((18...20).contains(idle) && (37...38).contains(active))
     }
 
     static func verifyMeltwater() {

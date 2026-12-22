@@ -40,7 +40,7 @@ jobs:
           if [ "${{ github.ref_type }}" = "tag" ] && [ ! -s dist/appcast.xml ]; then
             echo "dist/appcast.xml이 없어요 (SPARKLE_PRIVATE_ED_KEY 시크릿 확인)" >&2; exit 1
           fi
-          lipo -archs build/MacSnow.app/Contents/MacOS/MacSnow
+          test "$(lipo -archs build/MacSnow.app/Contents/MacOS/MacSnow)" = arm64
       - uses: actions/upload-artifact@v4
         with:
           name: MacSnow
@@ -53,7 +53,7 @@ jobs:
           TAG="$GITHUB_REF_NAME"
           NOTES="$RUNNER_TEMP/release-notes.md"
           cat "docs/releases/${TAG#v}.md" > "$NOTES"
-          printf '\n---\n\n자체 서명된 앱으로 Apple 공증을 받지 않았습니다. [설치 방법](https://github.com/ColdTbrew/mac-snow#readme)\n' >> "$NOTES"
+          printf '\n---\n\nmacOS 13 이상이 설치된 Apple Silicon Mac 전용입니다. 자체 서명된 앱으로 Apple 공증을 받지 않았습니다. [설치 방법](https://github.com/ColdTbrew/mac-snow#readme)\n' >> "$NOTES"
           ASSETS=(dist/*.dmg dist/*.zip dist/SHA256SUMS.txt dist/appcast.xml)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --notes-file "$NOTES"
